@@ -1,0 +1,70 @@
+import type { FastifyInstance } from "fastify";
+import {
+  ExecuteTicketActionSchema,
+  ZendeskTicketPayloadSchema,
+} from "@express-supports/shared";
+import { env } from "../config/env.js";
+import type { SupportWorkflowService } from "../services/supportWorkflow.js";
+
+export function registerApiRoutes(
+  app: FastifyInstance,
+  workflow: SupportWorkflowService,
+): void {
+  app.addHook("onRequest", async (request, reply) => {
+    if (!env.API_SECRET || request.url === "/health") {
+      return;
+    }
+    const provided = request.headers["x-api-secret"];
+    if (provided !== env.API_SECRET) {
+      return reply.code(401).send({ error: "Unauthorized" });
+    }
+  });
+
+  app.get("/health", async () => ({
+    ok: true,
+    emailProvider: workflow.email.name,
+    emailConfigured: workflow.email.isConfigured(),
+    notionConfigured: workflow.notion.isConfigured(),
+    nvidiaConfigured: Boolean(env.NVIDIA_API_KEY),
+    shopifyConfigured: Boolean(env.SHOPIFY_SHOP_DOMAIN && env.SHOPIFY_ADMIN_TOKEN),
+  }));
+
+  app.post("/api/tickets/analyze", async (request, reply) => {
+    const parsed = ZendeskTicketPayloadSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: "Invalid ticket payload",
+        details: parsed.error.flatten(),
+      });
+    }
+    const result = await workflow.analyzeTicket(parsed.data);
+    return reply.send(result);
+  });
+
+  app.post("/api/tickets/execute", async (request, reply) => {
+    const parsed = ExecuteTicketActionSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: "Invalid action payload",
+        details: parsed.error.flatten(),
+      });
+    }
+    const result = await workflow.executeTicketAction(parsed.data);
+    return reply.send(result);
+  });
+
+  app.post("/api/emails/sync-todos", async (_request, reply) => {
+    const result = await workflow.syncEmailsToTodos();
+    return reply.send(result);
+  });
+
+  app.post("/api/records/daily", async (request, reply) => {
+    const body = (request.body ?? {}) as { date?: string };
+    const result = await workflow.syncDailyRecord(body.date);
+    return reply.send(result);
+  });
+
+  app.get("/api/records/today", async () => {
+    return workflow.getTodayMetrics();
+  });
+}

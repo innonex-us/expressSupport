@@ -1,0 +1,17 @@
+{
+  "name": "@express-supports/extension",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@express-supports/shared": "*"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.312",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.2"
+  }
+}

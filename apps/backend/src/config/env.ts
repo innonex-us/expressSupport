@@ -1,0 +1,57 @@
+import dotenv from "dotenv";
+import path from "node:path";
+import { z } from "zod";
+
+dotenv.config({ path: path.resolve(process.cwd(), "../../.env") });
+dotenv.config();
+
+const EnvSchema = z.object({
+  PORT: z.coerce.number().default(4000),
+  HOST: z.string().default("127.0.0.1"),
+  API_SECRET: z.string().optional().default(""),
+  SQLITE_PATH: z.string().default("./data/express-supports.db"),
+
+  NVIDIA_API_KEY: z.string().optional().default(""),
+  NVIDIA_BASE_URL: z.string().default("https://integrate.api.nvidia.com/v1"),
+  NVIDIA_MODEL: z.string().default("meta/llama-3.3-70b-instruct"),
+
+  SHOPIFY_SHOP_DOMAIN: z.string().optional().default(""),
+  SHOPIFY_ADMIN_TOKEN: z.string().optional().default(""),
+  SHOPIFY_API_VERSION: z.string().default("2025-01"),
+
+  NOTION_TOKEN: z.string().optional().default(""),
+  NOTION_ISSUES_DB_ID: z
+    .string()
+    .default("427b6b40183381d1a6fdd661b45b0bdc"),
+  NOTION_TODOS_DB_ID: z
+    .string()
+    .default("427b6b4018338182b6ace5fa19ca439b"),
+  NOTION_DAILY_RECORDS_DB_ID: z
+    .string()
+    .default("427b6b40183381da9ce7fce73ea6a93f"),
+
+  EMAIL_PROVIDER: z.enum(["gmail", "outlook"]).default("gmail"),
+  WAREHOUSE_EMAIL: z.string().optional().default(""),
+  EMAIL_FROM: z.string().optional().default(""),
+
+  GMAIL_CLIENT_ID: z.string().optional().default(""),
+  GMAIL_CLIENT_SECRET: z.string().optional().default(""),
+  GMAIL_REFRESH_TOKEN: z.string().optional().default(""),
+  GMAIL_USER_EMAIL: z.string().optional().default(""),
+
+  OUTLOOK_TENANT_ID: z.string().default("common"),
+  OUTLOOK_CLIENT_ID: z.string().optional().default(""),
+  OUTLOOK_CLIENT_SECRET: z.string().optional().default(""),
+  OUTLOOK_REFRESH_TOKEN: z.string().optional().default(""),
+  OUTLOOK_USER_EMAIL: z.string().optional().default(""),
+
+  EMAIL_POLL_CRON: z.string().default("*/5 * * * *"),
+  DAILY_RECORD_CRON: z.string().default("55 23 * * *"),
+  AUTO_SYNC_CRON_ENABLED: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((v) => v === "true"),
+});
+
+export type AppEnv = z.infer<typeof EnvSchema>;
+export const env: AppEnv = EnvSchema.parse(process.env);

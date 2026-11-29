@@ -1,0 +1,131 @@
+import { z } from "zod";
+
+export const IssueCategorySchema = z.enum([
+  "Packaging",
+  "Delivery",
+  "Missing Item",
+  "Damaged",
+  "Wrong Item",
+  "Other",
+]);
+export type IssueCategory = z.infer<typeof IssueCategorySchema>;
+
+export const PrioritySchema = z.enum(["High", "Medium", "Low"]);
+export type Priority = z.infer<typeof PrioritySchema>;
+
+export const TicketDecisionSchema = z.enum([
+  "resolve",
+  "knock_warehouse",
+  "needs_review",
+]);
+export type TicketDecision = z.infer<typeof TicketDecisionSchema>;
+
+export const ZendeskMessageSchema = z.object({
+  author: z.string(),
+  role: z.enum(["customer", "agent", "unknown"]).default("unknown"),
+  body: z.string(),
+  timestamp: z.string().optional(),
+});
+export type ZendeskMessage = z.infer<typeof ZendeskMessageSchema>;
+
+export const ZendeskTicketPayloadSchema = z.object({
+  ticketId: z.string().min(1),
+  subject: z.string().default(""),
+  customerEmail: z.string().optional(),
+  customerName: z.string().optional(),
+  orderNumberHint: z.string().optional(),
+  messages: z.array(ZendeskMessageSchema).min(1),
+  ticketUrl: z.string().optional(),
+});
+export type ZendeskTicketPayload = z.infer<typeof ZendeskTicketPayloadSchema>;
+
+export const ShopifyFulfillmentTrackingSchema = z.object({
+  company: z.string().nullable(),
+  number: z.string().nullable(),
+  url: z.string().nullable(),
+});
+
+export const ShopifyLineItemSchema = z.object({
+  title: z.string(),
+  quantity: z.number(),
+  sku: z.string().nullable(),
+  variantTitle: z.string().nullable(),
+});
+
+export const ShopifyOrderSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  createdAt: z.string(),
+  email: z.string().nullable(),
+  customerName: z.string().nullable(),
+  financialStatus: z.string().nullable(),
+  fulfillmentStatus: z.string().nullable(),
+  totalPrice: z.string().nullable(),
+  currencyCode: z.string().nullable(),
+  shippingSummary: z.string().nullable(),
+  tracking: z.array(ShopifyFulfillmentTrackingSchema),
+  lineItems: z.array(ShopifyLineItemSchema),
+  adminUrl: z.string().optional(),
+});
+export type ShopifyOrderSummary = z.infer<typeof ShopifyOrderSummarySchema>;
+
+export const TicketIssueDetailsSchema = z.object({
+  category: IssueCategorySchema,
+  reason: z.string(),
+  priority: PrioritySchema,
+});
+export type TicketIssueDetails = z.infer<typeof TicketIssueDetailsSchema>;
+
+export const TicketAnalysisResultSchema = z.object({
+  ticketId: z.string(),
+  decision: TicketDecisionSchema,
+  confidence: z.number().min(0).max(1),
+  extractedOrderNumber: z.string().nullable(),
+  extractedCustomerEmail: z.string().nullable(),
+  order: ShopifyOrderSummarySchema.nullable(),
+  summary: z.string(),
+  suggestedReply: z.string(),
+  issue: TicketIssueDetailsSchema.nullable(),
+});
+export type TicketAnalysisResult = z.infer<typeof TicketAnalysisResultSchema>;
+
+export const ExecuteTicketActionSchema = z.object({
+  ticketId: z.string().min(1),
+  action: z.enum(["knock_warehouse", "log_issue_only", "mark_resolved"]),
+  orderNumber: z.string().nullable().optional(),
+  customerEmail: z.string().nullable().optional(),
+  subject: z.string().optional(),
+  issue: TicketIssueDetailsSchema.optional(),
+  warehouseNotes: z.string().optional(),
+});
+export type ExecuteTicketAction = z.infer<typeof ExecuteTicketActionSchema>;
+
+export const ExecuteTicketActionResponseSchema = z.object({
+  ok: z.boolean(),
+  notionIssueUrl: z.string().nullable(),
+  warehouseEmailSent: z.boolean(),
+  message: z.string(),
+});
+export type ExecuteTicketActionResponse = z.infer<
+  typeof ExecuteTicketActionResponseSchema
+>;
+
+export const EmailTodoItemSchema = z.object({
+  task: z.string(),
+  priority: PrioritySchema,
+  dueDate: z.string().nullable(),
+  reference: z.string(),
+  notes: z.string(),
+});
+export type EmailTodoItem = z.infer<typeof EmailTodoItemSchema>;
+
+export const DailyMetricsSchema = z.object({
+  date: z.string(),
+  ticketsAnalyzed: z.number(),
+  autoDraftedResolved: z.number(),
+  warehouseKnocked: z.number(),
+  issuesLogged: z.number(),
+  emailsScanned: z.number(),
+  todosCreated: z.number(),
+});
+export type DailyMetrics = z.infer<typeof DailyMetricsSchema>;

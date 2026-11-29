@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "ExpressSupports AI — Zendesk + Shopify Assistant",
+  "version": "1.0.0",
+  "description": "Reads open Zendesk tickets in Assist Mode, checks Shopify orders, drafts replies, escalates warehouse issues, and logs to Notion.",
+  "permissions": ["storage", "activeTab"],
+  "host_permissions": [
+    "https://*.zendesk.com/*",
+    "http://127.0.0.1:4000/*",
+    "http://localhost:4000/*"
+  ],
+  "background": {
+    "service_worker": "background/serviceWorker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://*.zendesk.com/*"],
+      "js": ["content/index.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "ExpressSupports AI"
+  }
+}

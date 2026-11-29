@@ -1,0 +1,237 @@
+import OpenAI from "openai";
+import { z } from "zod";
+import {
+  EmailTodoItemSchema,
+  IssueCategorySchema,
+  PrioritySchema,
+  TicketDecisionSchema,
+  type DailyMetrics,
+  type EmailTodoItem,
+  type ShopifyOrderSummary,
+  type ZendeskTicketPayload,
+} from "@express-supports/shared";
+import { env } from "../config/env.js";
+
+const ExtractionOutputSchema = z.object({
+  orderNumber: z.string().nullable(),
+  customerEmail: z.string().nullable(),
+});
+
+const TicketTriageOutputSchema = z.object({
+  decision: TicketDecisionSchema,
+  confidence: z.number().min(0).max(1),
+  summary: z.string(),
+  suggestedReply: z.string(),
+  issue: z
+    .object({
+      category: IssueCategorySchema,
+      reason: z.string(),
+      priority: PrioritySchema,
+    })
+    .nullable(),
+});
+
+const EmailTodosOutputSchema = z.object({
+  todos: z.array(EmailTodoItemSchema),
+});
+
+function extractJsonObject(raw: string): unknown {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    const firstBrace = candidate.indexOf("{");
+    const lastBrace = candidate.lastIndexOf("}");
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
+    }
+    throw new Error(`Model did not return valid JSON: ${trimmed.slice(0, 200)}`);
+  }
+}
+
+export class NvidiaAiService {
+  private client: OpenAI | null;
+
+  constructor() {
+    this.client = env.NVIDIA_API_KEY
+      ? new OpenAI({
+          apiKey: env.NVIDIA_API_KEY,
+          baseURL: env.NVIDIA_BASE_URL,
+        })
+      : null;
+  }
+
+  private assertClient(): OpenAI {
+    if (!this.client) {
+      throw new Error(
+        "NVIDIA_API_KEY is not configured. Add it to your .env file.",
+      );
+    }
+    return this.client;
+  }
+
+  private async chatJson<T>(
+    systemPrompt: string,
+    userPrompt: string,
+    schema: z.ZodType<T>,
+  ): Promise<T> {
+    const client = this.assertClient();
+    const response = await client.chat.completions.create({
+      model: env.NVIDIA_MODEL,
+      temperature: 0.1,
+      max_tokens: 1200,
+      messages: [
+        {
+          role: "system",
+          content: `${systemPrompt}\n\nIMPORTANT: Respond with ONLY a valid JSON object matching the requested schema. No extra prose.`,
+        },
+        { role: "user", content: userPrompt },
+      ],
+    });
+
+    const content = response.choices[0]?.message?.content ?? "{}";
+    const parsed = extractJsonObject(content);
+    return schema.parse(parsed);
+  }
+
+  async extractLookupHints(
+    ticket: ZendeskTicketPayload,
+  ): Promise<{ orderNumber: string | null; customerEmail: string | null }> {
+    const regexOrder = ticket.messages
+      .map((m) => m.body)
+      .concat(ticket.subject, ticket.orderNumberHint ?? "")
+      .join(" ")
+      .match(/#?([0-9]{4,8})\b/);
+
+    const fallbackOrder = ticket.orderNumberHint?.trim() || regexOrder?.[1] || null;
+    const fallbackEmail = ticket.customerEmail?.trim() || null;
+
+    if (!this.client) {
+      return { orderNumber: fallbackOrder, customerEmail: fallbackEmail };
+    }
+
+    try {
+      const result = await this.chatJson(
+        "Extract the Shopify order number (digits only or with #, e.g. #1042) and the customer's email address from the support ticket. Return JSON: {\"orderNumber\": string|null, \"customerEmail\": string|null}.",
+        JSON.stringify({
+          subject: ticket.subject,
+          customerEmailHint: ticket.customerEmail ?? null,
+          orderNumberHint: ticket.orderNumberHint ?? null,
+          messages: ticket.messages.slice(-6),
+        }),
+        ExtractionOutputSchema,
+      );
+      return {
+        orderNumber: result.orderNumber ?? fallbackOrder,
+        customerEmail: result.customerEmail ?? fallbackEmail,
+      };
+    } catch {
+      return { orderNumber: fallbackOrder, customerEmail: fallbackEmail };
+    }
+  }
+
+  async triageTicket(
+    ticket: ZendeskTicketPayload,
+    order: ShopifyOrderSummary | null,
+  ): Promise<z.infer<typeof TicketTriageOutputSchema>> {
+    const systemPrompt = `You are an e-commerce support automation specialist.
+Analyze the customer's Zendesk ticket alongside the live Shopify order record (if found).
+
+Decision rules:
+1. "resolve": Use when the inquiry can be answered directly from the Shopify order or store policy without warehouse intervention (e.g., providing tracking numbers/URLs, confirming fulfillment/payment status, explaining normal transit). Draft a polite, clear, ready-to-send customer reply with exact order/tracking facts.
+2. "knock_warehouse": Use when there is ANY physical/order execution problem — such as packaging issue, damaged product, missing item, wrong item sent, stuck unfulfilled order past normal dispatch, or delivery failure/lost package requiring warehouse check.
+   - For "knock_warehouse", the suggestedReply MUST politely let the customer know that we are checking with our warehouse ("knocking our warehouse team") right now and will follow up with an update shortly.
+   - You MUST populate "issue" with:
+     - category: one of "Packaging", "Delivery", "Missing Item", "Damaged", "Wrong Item", "Other"
+     - reason: concise factual explanation including what went wrong and relevant line items/tracking
+     - priority: "High" (damaged, wrong/missing item, lost/stuck delivery, urgent/angry customer), "Medium" (packaging complaint or minor delay), or "Low"
+3. "needs_review": Use when the order cannot be located, the request is ambiguous, or involves complex refunds/chargebacks/fraud requiring human judgment. Still provide a helpful draft reply asking for clarification if needed.
+
+Return ONLY JSON matching:
+{
+  "decision": "resolve" | "knock_warehouse" | "needs_review",
+  "confidence": number (0..1),
+  "summary": string (1-2 sentences),
+  "suggestedReply": string,
+  "issue": { "category": ..., "reason": ..., "priority": "High"|"Medium"|"Low" } | null
+}`;
+
+    return this.chatJson(
+      systemPrompt,
+      JSON.stringify({
+        ticket: {
+          ticketId: ticket.ticketId,
+          subject: ticket.subject,
+          customerName: ticket.customerName,
+          customerEmail: ticket.customerEmail,
+          messages: ticket.messages,
+        },
+        shopifyOrder: order,
+      }),
+      TicketTriageOutputSchema,
+    );
+  }
+
+  async extractTodosFromEmail(email: {
+    sender: string;
+    subject: string;
+    body: string;
+    receivedAt: string;
+  }): Promise<EmailTodoItem[]> {
+    const systemPrompt = `You extract personal action items (todos) for a store support manager from incoming emails.
+Ignore marketing newsletters, automated spam, or pure FYI receipts with no action required (return {"todos": []}).
+If the email requires follow-up, approval, vendor/warehouse coordination, or a reply, extract concise actionable todos.
+Return ONLY JSON:
+{
+  "todos": [
+    {
+      "task": string (short imperative action),
+      "priority": "High" | "Medium" | "Low",
+      "dueDate": string | null (YYYY-MM-DD if implied, else null),
+      "reference": string (sender + subject or ID),
+      "notes": string (context needed to act)
+    }
+  ]
+}`;
+
+    const parsed = await this.chatJson(
+      systemPrompt,
+      JSON.stringify(email),
+      EmailTodosOutputSchema,
+    );
+    return parsed.todos;
+  }
+
+  async summarizeDay(
+    metrics: DailyMetrics,
+    ticketSummaries: string[],
+  ): Promise<string> {
+    if (!this.client || ticketSummaries.length === 0) {
+      return `Processed ${metrics.ticketsAnalyzed} tickets (${metrics.autoDraftedResolved} resolved, ${metrics.warehouseKnocked} warehouse escalations, ${metrics.issuesLogged} Notion issues) and scanned ${metrics.emailsScanned} emails (${metrics.todosCreated} todos).`;
+    }
+
+    const client = this.assertClient();
+    const res = await client.chat.completions.create({
+      model: env.NVIDIA_MODEL,
+      temperature: 0.2,
+      max_tokens: 300,
+      messages: [
+        {
+          role: "system",
+          content:
+            "Write a concise 3-4 sentence daily support operations summary highlighting key packaging/delivery patterns and workload.",
+        },
+        {
+          role: "user",
+          content: JSON.stringify({ metrics, ticketSummaries }),
+        },
+      ],
+    });
+    return (
+      res.choices[0]?.message?.content?.trim() ||
+      `Processed ${metrics.ticketsAnalyzed} tickets and ${metrics.emailsScanned} emails.`
+    );
+  }
+}

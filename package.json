@@ -1,0 +1,14 @@
+{
+  "name": "express-supports",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:backend": "npm run dev --workspace=@express-supports/backend",
+    "build": "npm run build --workspace=@express-supports/shared && npm run build --workspace=@express-supports/backend && npm run build --workspace=@express-supports/extension",
+    "typecheck": "npm run build --workspace=@express-supports/shared && npm run typecheck --workspace=@express-supports/shared && npm run typecheck --workspace=@express-supports/backend && npm run typecheck --workspace=@express-supports/extension"
+  }
+}
