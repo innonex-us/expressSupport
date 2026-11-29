@@ -5,6 +5,13 @@ import { z } from "zod";
 dotenv.config({ path: path.resolve(process.cwd(), "../../.env") });
 dotenv.config();
 
+function parseEmailList(raw: string): string[] {
+  return raw
+    .split(/[;,]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
 const EnvSchema = z.object({
   PORT: z.coerce.number().default(4000),
   HOST: z.string().default("127.0.0.1"),
@@ -31,7 +38,16 @@ const EnvSchema = z.object({
     .default("427b6b40183381da9ce7fce73ea6a93f"),
 
   EMAIL_PROVIDER: z.enum(["gmail", "outlook"]).default("gmail"),
-  WAREHOUSE_EMAIL: z.string().optional().default(""),
+  WAREHOUSE_EMAIL: z
+    .string()
+    .optional()
+    .default("")
+    .transform(parseEmailList),
+  WAREHOUSE_CC_EMAILS: z
+    .string()
+    .optional()
+    .default("")
+    .transform(parseEmailList),
   EMAIL_FROM: z.string().optional().default(""),
 
   GMAIL_CLIENT_ID: z.string().optional().default(""),
@@ -51,6 +67,16 @@ const EnvSchema = z.object({
     .enum(["true", "false"])
     .default("false")
     .transform((v) => v === "true"),
+
+  BRAND_NAME: z.string().default("Hawke & Co"),
+  AGENT_SIGN_OFF: z.string().default("Customer Support Team"),
+  EXCHANGE_PROMO_CODE: z.string().default("NATHAN10"),
+  RETURN_WAREHOUSE_ADDRESS: z
+    .string()
+    .default(
+      "CAPITAL LOGISTICS & WAREHOUSING\\n3751 Seville Ave\\nVernon, CA 90058",
+    )
+    .transform((v) => v.replace(/\\n/g, "\n")),
 });
 
 export type AppEnv = z.infer<typeof EnvSchema>;

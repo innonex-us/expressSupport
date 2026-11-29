@@ -11,6 +11,7 @@ import {
   type ZendeskTicketPayload,
 } from "@express-supports/shared";
 import { env } from "../config/env.js";
+import { buildStorePolicyPrompt } from "../config/supportPolicy.js";
 
 const ExtractionOutputSchema = z.object({
   orderNumber: z.string().nullable(),
@@ -136,12 +137,14 @@ export class NvidiaAiService {
     ticket: ZendeskTicketPayload,
     order: ShopifyOrderSummary | null,
   ): Promise<z.infer<typeof TicketTriageOutputSchema>> {
-    const systemPrompt = `You are an e-commerce support automation specialist.
+    const systemPrompt = `You are an e-commerce support automation specialist for ${env.BRAND_NAME}.
 Analyze the customer's Zendesk ticket alongside the live Shopify order record (if found).
 
+${buildStorePolicyPrompt()}
+
 Decision rules:
-1. "resolve": Use when the inquiry can be answered directly from the Shopify order or store policy without warehouse intervention (e.g., providing tracking numbers/URLs, confirming fulfillment/payment status, explaining normal transit). Draft a polite, clear, ready-to-send customer reply with exact order/tracking facts.
-2. "knock_warehouse": Use when there is ANY physical/order execution problem — such as packaging issue, damaged product, missing item, wrong item sent, stuck unfulfilled order past normal dispatch, or delivery failure/lost package requiring warehouse check.
+1. "resolve": Use when the inquiry can be answered directly from the Shopify order or the store playbooks above without warehouse intervention (e.g., providing return/exchange instructions, providing tracking numbers/URLs, confirming delivery/payment status). Draft a polite, clear, ready-to-send customer reply with exact order/tracking facts and sign off cleanly.
+2. "knock_warehouse": Use when there is ANY physical/order execution problem — such as packaging issue, damaged product, missing item, wrong item sent, stuck unfulfilled order past normal dispatch, or delivery failure/marked-delivered-not-received requiring warehouse check.
    - For "knock_warehouse", the suggestedReply MUST politely let the customer know that we are checking with our warehouse ("knocking our warehouse team") right now and will follow up with an update shortly.
    - You MUST populate "issue" with:
      - category: one of "Packaging", "Delivery", "Missing Item", "Damaged", "Wrong Item", "Other"

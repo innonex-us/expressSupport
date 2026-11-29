@@ -7,9 +7,16 @@ export interface InboundEmail {
 }
 
 export interface OutboundEmailInput {
-  to: string;
+  to: string | string[];
+  cc?: string | string[];
   subject: string;
   text: string;
+}
+
+export function normalizeRecipients(value?: string | string[]): string[] {
+  if (!value) return [];
+  const list = Array.isArray(value) ? value : value.split(/[;,]+/);
+  return list.map((item) => item.trim()).filter(Boolean);
 }
 
 export interface EmailProvider {

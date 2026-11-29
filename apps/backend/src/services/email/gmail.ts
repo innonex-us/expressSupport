@@ -1,6 +1,11 @@
 import { google } from "googleapis";
 import { env } from "../../config/env.js";
-import type { EmailProvider, InboundEmail, OutboundEmailInput } from "./types.js";
+import {
+  normalizeRecipients,
+  type EmailProvider,
+  type InboundEmail,
+  type OutboundEmailInput,
+} from "./types.js";
 
 function decodeBase64Url(data: string): string {
   const normalized = data.replace(/-/g, "+").replace(/_/g, "/");
@@ -110,9 +115,16 @@ export class GmailProvider implements EmailProvider {
   async sendEmail(input: OutboundEmailInput): Promise<void> {
     const gmail = this.getGmailClient();
     const fromHeader = env.EMAIL_FROM || env.GMAIL_USER_EMAIL || "me";
+    const toList = normalizeRecipients(input.to);
+    const ccList = normalizeRecipients(input.cc);
+    if (toList.length === 0) {
+      throw new Error("At least one recipient is required in 'to'.");
+    }
+
     const rawLines = [
       `From: ${fromHeader}`,
-      `To: ${input.to}`,
+      `To: ${toList.join(", ")}`,
+      ...(ccList.length > 0 ? [`Cc: ${ccList.join(", ")}`] : []),
       `Subject: ${input.subject}`,
       "Content-Type: text/plain; charset=UTF-8",
       "",

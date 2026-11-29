@@ -1,5 +1,10 @@
 import { env } from "../../config/env.js";
-import type { EmailProvider, InboundEmail, OutboundEmailInput } from "./types.js";
+import {
+  normalizeRecipients,
+  type EmailProvider,
+  type InboundEmail,
+  type OutboundEmailInput,
+} from "./types.js";
 
 /**
  * Drop-in Microsoft Graph (Outlook / Microsoft 365) EmailProvider.
@@ -86,6 +91,12 @@ export class OutlookProvider implements EmailProvider {
 
   async sendEmail(input: OutboundEmailInput): Promise<void> {
     const token = await this.getAccessToken();
+    const toList = normalizeRecipients(input.to);
+    const ccList = normalizeRecipients(input.cc);
+    if (toList.length === 0) {
+      throw new Error("At least one recipient is required in 'to'.");
+    }
+
     const res = await fetch("https://graph.microsoft.com/v1.0/me/sendMail", {
       method: "POST",
       headers: {
@@ -96,7 +107,14 @@ export class OutlookProvider implements EmailProvider {
         message: {
           subject: input.subject,
           body: { contentType: "Text", content: input.text },
-          toRecipients: [{ emailAddress: { address: input.to } }],
+          toRecipients: toList.map((address) => ({ emailAddress: { address } })),
+          ...(ccList.length > 0
+            ? {
+                ccRecipients: ccList.map((address) => ({
+                  emailAddress: { address },
+                })),
+              }
+            : {}),
         },
         saveToSentItems: true,
       }),

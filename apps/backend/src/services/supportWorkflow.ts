@@ -105,12 +105,13 @@ export class SupportWorkflowService {
 
     if (
       payload.action === "knock_warehouse" &&
-      env.WAREHOUSE_EMAIL &&
+      env.WAREHOUSE_EMAIL.length > 0 &&
       this.email.isConfigured()
     ) {
       const orderRef = payload.orderNumber ?? "Unknown Order";
       await this.email.sendEmail({
         to: env.WAREHOUSE_EMAIL,
+        cc: env.WAREHOUSE_CC_EMAILS,
         subject: `[${issue.priority} Priority] Warehouse Check — ${orderRef} / Zendesk #${payload.ticketId}`,
         text: [
           `Hello Warehouse Team,`,
