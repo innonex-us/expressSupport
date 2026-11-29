@@ -26,7 +26,7 @@ export function registerApiRoutes(
     emailConfigured: workflow.email.isConfigured(),
     notionConfigured: workflow.notion.isConfigured(),
     nvidiaConfigured: Boolean(env.NVIDIA_API_KEY),
-    shopifyConfigured: Boolean(env.SHOPIFY_SHOP_DOMAIN && env.SHOPIFY_ADMIN_TOKEN),
+    shopifyConfigured: workflow.shopify.isConfigured(),
   }));
 
   app.post("/api/tickets/analyze", async (request, reply) => {

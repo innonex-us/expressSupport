@@ -1,5 +1,9 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import type { ShopifyOrderSummary } from "@express-supports/shared";
 import { env } from "../config/env.js";
+
+const execFileAsync = promisify(execFile);
 
 const ORDER_FIELDS = `
   id
@@ -14,12 +18,8 @@ const ORDER_FIELDS = `
       currencyCode
     }
   }
-  customer {
-    firstName
-    lastName
-    email
-  }
   shippingAddress {
+    name
     city
     provinceCode
     countryCodeV2
@@ -55,12 +55,8 @@ interface GraphQlOrderNode {
       currencyCode?: string;
     };
   };
-  customer?: {
-    firstName?: string | null;
-    lastName?: string | null;
-    email?: string | null;
-  } | null;
   shippingAddress?: {
+    name?: string | null;
     city?: string | null;
     provinceCode?: string | null;
     countryCodeV2?: string | null;
@@ -83,16 +79,30 @@ interface GraphQlOrderNode {
   };
 }
 
+interface GraphQlOrdersResponse {
+  data?: { orders?: { nodes?: GraphQlOrderNode[] } };
+  errors?: Array<{ message: string }>;
+  error?: { message?: string; tryMessage?: string };
+}
+
+function parseShopifyCliJson(stdout: string): GraphQlOrdersResponse {
+  const lines = stdout.split(/\r?\n/);
+  const dataBlockIndex = lines.findIndex((line) => line.trim() === "{");
+  const jsonText =
+    dataBlockIndex !== -1
+      ? lines.slice(dataBlockIndex).join("\n")
+      : stdout.trim();
+  return JSON.parse(jsonText) as GraphQlOrdersResponse;
+}
+
 export class ShopifyService {
-  private isConfigured(): boolean {
-    return Boolean(env.SHOPIFY_SHOP_DOMAIN && env.SHOPIFY_ADMIN_TOKEN);
+  isConfigured(): boolean {
+    return Boolean(env.SHOPIFY_SHOP_DOMAIN);
   }
 
-  private async queryOrders(searchQuery: string): Promise<GraphQlOrderNode[]> {
-    if (!this.isConfigured()) {
-      return [];
-    }
-
+  private async queryOrdersViaHttp(
+    searchQuery: string,
+  ): Promise<GraphQlOrderNode[]> {
     const endpoint = `https://${env.SHOPIFY_SHOP_DOMAIN}/admin/api/${env.SHOPIFY_API_VERSION}/graphql.json`;
     const gql = `
       query FindOrders($query: String!) {
@@ -118,11 +128,7 @@ export class ShopifyService {
       throw new Error(`Shopify GraphQL error (${res.status}): ${text}`);
     }
 
-    const json = (await res.json()) as {
-      data?: { orders?: { nodes?: GraphQlOrderNode[] } };
-      errors?: Array<{ message: string }>;
-    };
-
+    const json = (await res.json()) as GraphQlOrdersResponse;
     if (json.errors?.length) {
       throw new Error(
         `Shopify GraphQL errors: ${json.errors.map((e) => e.message).join("; ")}`,
@@ -132,13 +138,75 @@ export class ShopifyService {
     return json.data?.orders?.nodes ?? [];
   }
 
+  private async queryOrdersViaCli(
+    searchQuery: string,
+  ): Promise<GraphQlOrderNode[]> {
+    const gql = `
+      query FindOrders($query: String!) {
+        orders(first: 5, sortKey: CREATED_AT, reverse: true, query: $query) {
+          nodes {
+            ${ORDER_FIELDS}
+          }
+        }
+      }
+    `;
+
+    let stdout = "";
+    try {
+      const res = await execFileAsync(
+        "shopify",
+        [
+          "store",
+          "execute",
+          "--store",
+          env.SHOPIFY_SHOP_DOMAIN,
+          "--query",
+          gql,
+          "--variables",
+          JSON.stringify({ query: searchQuery }),
+          "--version",
+          env.SHOPIFY_API_VERSION,
+          "--json",
+          "--no-input",
+        ],
+        { timeout: 20000 },
+      );
+      stdout = res.stdout;
+    } catch (err: unknown) {
+      const execErr = err as { stdout?: string; stderr?: string; message?: string };
+      stdout = execErr.stdout ?? "";
+      if (!stdout.trim()) {
+        throw new Error(execErr.message || "Shopify CLI execution failed");
+      }
+    }
+
+    const parsed = parseShopifyCliJson(stdout);
+    if (parsed.error) {
+      throw new Error(
+        `Shopify CLI error: ${parsed.error.tryMessage || parsed.error.message || "Unknown error"}`,
+      );
+    }
+    if (parsed.errors?.length) {
+      throw new Error(
+        `Shopify GraphQL errors: ${parsed.errors.map((e) => e.message).join("; ")}`,
+      );
+    }
+
+    return parsed.data?.orders?.nodes ?? [];
+  }
+
+  private async queryOrders(searchQuery: string): Promise<GraphQlOrderNode[]> {
+    if (!this.isConfigured()) {
+      return [];
+    }
+    if (env.SHOPIFY_ADMIN_TOKEN) {
+      return this.queryOrdersViaHttp(searchQuery);
+    }
+    return this.queryOrdersViaCli(searchQuery);
+  }
+
   private normalizeOrder(node: GraphQlOrderNode): ShopifyOrderSummary {
     const numericId = node.id.split("/").pop() ?? "";
-    const customerName = [node.customer?.firstName, node.customer?.lastName]
-      .filter(Boolean)
-      .join(" ")
-      .trim();
-
     const shippingParts = [
       node.shippingAddress?.city,
       node.shippingAddress?.provinceCode,
@@ -164,8 +232,8 @@ export class ShopifyService {
       id: node.id,
       name: node.name,
       createdAt: node.createdAt,
-      email: node.email ?? node.customer?.email ?? null,
-      customerName: customerName || null,
+      email: node.email ?? null,
+      customerName: node.shippingAddress?.name ?? null,
       financialStatus: node.displayFinancialStatus,
       fulfillmentStatus: node.displayFulfillmentStatus,
       totalPrice: node.totalPriceSet?.shopMoney?.amount ?? null,
