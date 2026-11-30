@@ -83,6 +83,7 @@ const EnvSchema = z.object({
     .transform((v) => v === "true"),
 
   BRAND_NAME: z.string().default("Hawke & Co"),
+  AGENT_NAME: z.string().default("Md. Rokon Uzzaman"),
   AGENT_SIGN_OFF: z.string().default("Customer Support Team"),
   EXCHANGE_PROMO_CODE: z.string().default("NATHAN10"),
   RETURN_WAREHOUSE_ADDRESS: z

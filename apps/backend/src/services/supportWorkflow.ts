@@ -414,27 +414,25 @@ export class SupportWorkflowService {
 
     if (isKnock && env.WAREHOUSE_EMAIL.length > 0 && this.email.isConfigured()) {
       const orderRef = payload.orderNumber ?? "Unknown Order";
+      const customerRef = payload.customerEmail ? ` (${payload.customerEmail})` : "";
       await this.email.sendEmail({
         to: env.WAREHOUSE_EMAIL,
         cc: env.WAREHOUSE_CC_EMAILS,
-        subject: `[${issue.priority}] ${orderRef} / Ticket #${payload.ticketId} — ${issue.category}`,
+        subject: `Order ${orderRef} (Ticket #${payload.ticketId}) — ${issue.category}`,
         text: [
-          `Hi Warehouse Team,`,
+          `Hi Team,`,
           ``,
-          `Please check ${orderRef} (Ticket #${payload.ticketId}, ${payload.customerEmail ?? "no email"}):`,
-          `${issue.category} (${issue.priority}): ${issue.reason}`,
-          payload.warehouseNotes && payload.warehouseNotes !== issue.reason
-            ? `Notes: ${payload.warehouseNotes}`
-            : "",
-          notionIssueUrl ? `Tracker: ${notionIssueUrl}` : "",
+          `Order ${orderRef} (Ticket #${payload.ticketId})${customerRef}: ${issue.reason}`,
           ``,
-          `Please reply with an update so we can inform the customer.`,
+          `Please confirm the status and provide an update so we can inform the customer.`,
+          notionIssueUrl ? `\nTracker: ${notionIssueUrl}` : "",
           ``,
-          `Best regards,`,
-          `${env.BRAND_NAME} Customer Support`,
+          `Thanks,`,
+          env.AGENT_NAME,
         ]
-          .filter((line, idx, arr) => line !== "" || (idx > 0 && arr[idx - 1] !== ""))
-          .join("\n"),
+          .filter((line) => line !== undefined)
+          .join("\n")
+          .replace(/\n{3,}/g, "\n\n"),
       });
       warehouseEmailSent = true;
     }
