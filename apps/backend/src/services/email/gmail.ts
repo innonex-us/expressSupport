@@ -1,4 +1,6 @@
 import { google } from "googleapis";
+import { ImapFlow } from "imapflow";
+import nodemailer from "nodemailer";
 import { env } from "../../config/env.js";
 import {
   normalizeRecipients,
@@ -51,7 +53,15 @@ function extractBodyFromPayload(payload: {
 export class GmailProvider implements EmailProvider {
   readonly name = "gmail" as const;
 
-  isConfigured(): boolean {
+  private getAppPasswordUser(): string {
+    return (env.GMAIL_USER_EMAIL || env.EMAIL_FROM || "").trim();
+  }
+
+  private hasAppPassword(): boolean {
+    return Boolean(env.GMAIL_APP_PASSWORD && this.getAppPasswordUser());
+  }
+
+  private hasOAuth(): boolean {
     return Boolean(
       env.GMAIL_CLIENT_ID &&
         env.GMAIL_CLIENT_SECRET &&
@@ -59,8 +69,12 @@ export class GmailProvider implements EmailProvider {
     );
   }
 
+  isConfigured(): boolean {
+    return this.hasAppPassword() || this.hasOAuth();
+  }
+
   private getGmailClient() {
-    if (!this.isConfigured()) {
+    if (!this.hasOAuth()) {
       throw new Error(
         "Gmail OAuth credentials are missing (GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET / GMAIL_REFRESH_TOKEN).",
       );
@@ -73,7 +87,101 @@ export class GmailProvider implements EmailProvider {
     return google.gmail({ version: "v1", auth });
   }
 
+  private createImapClient(): ImapFlow {
+    return new ImapFlow({
+      host: "imap.gmail.com",
+      port: 993,
+      secure: true,
+      auth: {
+        user: this.getAppPasswordUser(),
+        pass: env.GMAIL_APP_PASSWORD,
+      },
+      logger: false,
+    });
+  }
+
+  private buildRawMime(input: OutboundEmailInput): string {
+    const fromHeader = env.EMAIL_FROM || env.GMAIL_USER_EMAIL || "me";
+    const toList = normalizeRecipients(input.to);
+    const ccList = normalizeRecipients(input.cc);
+    if (toList.length === 0) {
+      throw new Error("At least one recipient is required in 'to'.");
+    }
+
+    const rawLines = [
+      `From: ${fromHeader}`,
+      `To: ${toList.join(", ")}`,
+      ...(ccList.length > 0 ? [`Cc: ${ccList.join(", ")}`] : []),
+      `Subject: ${input.subject}`,
+      `Date: ${new Date().toUTCString()}`,
+      "MIME-Version: 1.0",
+      "Content-Type: text/plain; charset=UTF-8",
+      "",
+      input.text,
+    ];
+    return rawLines.join("\r\n");
+  }
+
+  private encodeRawMessage(input: OutboundEmailInput): string {
+    return Buffer.from(this.buildRawMime(input), "utf8")
+      .toString("base64")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+  }
+
+  private async listUnreadViaImap(maxResults: number): Promise<InboundEmail[]> {
+    const client = this.createImapClient();
+    await client.connect();
+    try {
+      const lock = await client.getMailboxLock("INBOX");
+      try {
+        const uids = await client.search({ seen: false }, { uid: true });
+        if (!uids || uids.length === 0) {
+          return [];
+        }
+        const recentUids = uids.slice(-maxResults).reverse();
+        const results: InboundEmail[] = [];
+
+        for await (const msg of client.fetch(
+          recentUids,
+          { uid: true, envelope: true, source: true },
+          { uid: true },
+        )) {
+          const fromAddr = msg.envelope?.from?.[0];
+          const sender = fromAddr?.name
+            ? `${fromAddr.name} <${fromAddr.address ?? ""}>`
+            : fromAddr?.address ?? "";
+          const rawSource = msg.source ? msg.source.toString("utf8") : "";
+          const splitIdx = rawSource.indexOf("\r\n\r\n");
+          const rawBody = splitIdx !== -1 ? rawSource.slice(splitIdx + 4) : rawSource;
+          const cleanBody = stripHtml(rawBody).slice(0, 6000);
+
+          results.push({
+            id: String(msg.uid),
+            sender,
+            subject: msg.envelope?.subject || "(No Subject)",
+            body: cleanBody,
+            receivedAt:
+              msg.envelope?.date instanceof Date
+                ? msg.envelope.date.toISOString()
+                : new Date().toISOString(),
+          });
+        }
+        return results;
+      } finally {
+        lock.release();
+      }
+    } finally {
+      await client.logout().catch(() => undefined);
+    }
+  }
+
   async listUnreadMessages(maxResults = 10): Promise<InboundEmail[]> {
+    if (this.hasAppPassword()) {
+      return this.listUnreadViaImap(maxResults);
+    }
+
     const gmail = this.getGmailClient();
     const listRes = await gmail.users.messages.list({
       userId: "me",
@@ -113,31 +221,33 @@ export class GmailProvider implements EmailProvider {
     return results;
   }
 
-  private encodeRawMessage(input: OutboundEmailInput): string {
-    const fromHeader = env.EMAIL_FROM || env.GMAIL_USER_EMAIL || "me";
-    const toList = normalizeRecipients(input.to);
-    const ccList = normalizeRecipients(input.cc);
-    if (toList.length === 0) {
-      throw new Error("At least one recipient is required in 'to'.");
+  async sendEmail(input: OutboundEmailInput): Promise<void> {
+    if (this.hasAppPassword()) {
+      const toList = normalizeRecipients(input.to);
+      const ccList = normalizeRecipients(input.cc);
+      if (toList.length === 0) {
+        throw new Error("At least one recipient is required in 'to'.");
+      }
+      const user = this.getAppPasswordUser();
+      const transporter = nodemailer.createTransport({
+        host: "smtp.gmail.com",
+        port: 465,
+        secure: true,
+        auth: {
+          user,
+          pass: env.GMAIL_APP_PASSWORD,
+        },
+      });
+      await transporter.sendMail({
+        from: env.EMAIL_FROM || user,
+        to: toList.join(", "),
+        ...(ccList.length > 0 ? { cc: ccList.join(", ") } : {}),
+        subject: input.subject,
+        text: input.text,
+      });
+      return;
     }
 
-    const rawLines = [
-      `From: ${fromHeader}`,
-      `To: ${toList.join(", ")}`,
-      ...(ccList.length > 0 ? [`Cc: ${ccList.join(", ")}`] : []),
-      `Subject: ${input.subject}`,
-      "Content-Type: text/plain; charset=UTF-8",
-      "",
-      input.text,
-    ];
-    return Buffer.from(rawLines.join("\r\n"), "utf8")
-      .toString("base64")
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
-  }
-
-  async sendEmail(input: OutboundEmailInput): Promise<void> {
     const gmail = this.getGmailClient();
     const encoded = this.encodeRawMessage(input);
     await gmail.users.messages.send({
@@ -147,6 +257,34 @@ export class GmailProvider implements EmailProvider {
   }
 
   async createDraft(input: OutboundEmailInput): Promise<EmailDraftResult> {
+    if (this.hasAppPassword()) {
+      const rawMime = this.buildRawMime(input);
+      const client = this.createImapClient();
+      await client.connect();
+      try {
+        const mailboxes = await client.list();
+        const draftsBox =
+          mailboxes.find((m) => m.specialUse === "\\Drafts")?.path ??
+          "[Gmail]/Drafts";
+        const appended = await client.append(
+          draftsBox,
+          rawMime,
+          ["\\Draft"],
+          new Date(),
+        );
+        const uid =
+          appended && typeof appended === "object" && "uid" in appended && appended.uid
+            ? String(appended.uid)
+            : String(Date.now());
+        return {
+          id: `imap-draft-${uid}`,
+          webUrl: "https://mail.google.com/mail/u/0/#drafts",
+        };
+      } finally {
+        await client.logout().catch(() => undefined);
+      }
+    }
+
     const gmail = this.getGmailClient();
     const encoded = this.encodeRawMessage(input);
     const res = await gmail.users.drafts.create({

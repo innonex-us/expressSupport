@@ -68,6 +68,11 @@ const EnvSchema = z.object({
   GMAIL_CLIENT_SECRET: z.string().optional().default(""),
   GMAIL_REFRESH_TOKEN: z.string().optional().default(""),
   GMAIL_USER_EMAIL: z.string().optional().default(""),
+  GMAIL_APP_PASSWORD: z
+    .string()
+    .optional()
+    .default("")
+    .transform((v) => v.replace(/\s+/g, "").trim()),
 
   OUTLOOK_TENANT_ID: z.string().default("common"),
   OUTLOOK_CLIENT_ID: z.string().optional().default(""),
