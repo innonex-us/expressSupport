@@ -1,48 +1,129 @@
 import type { ZendeskMessage, ZendeskTicketPayload } from "@express-supports/shared";
 
+const INTERNAL_EMAIL_DOMAINS = new Set([
+  "hawkeandco.com",
+  "zeecoapparel.com",
+  "zeecoapparelcorp.zendesk.com",
+  "zendesk.com",
+  "clwgroupinc.com",
+]);
+
 export function getTicketIdFromUrl(href = window.location.href): string | null {
   const match = href.match(/\/agent\/tickets\/(\d+)/i);
   return match ? match[1] : null;
 }
 
-function queryFirstText(selectors: string[]): string {
+function isVisible(el: Element | null): el is HTMLElement {
+  if (!el || !(el instanceof HTMLElement)) return false;
+  if (el.closest('[aria-hidden="true"]')) return false;
+  const style = window.getComputedStyle(el);
+  if (style.display === "none" || style.visibility === "hidden") return false;
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
+function getActiveWorkspaceRoot(ticketId: string): HTMLElement {
+  const candidates = [
+    ...Array.from(document.querySelectorAll(`[data-ticket-id="${ticketId}"]`)),
+    ...Array.from(document.querySelectorAll('[data-test-id="ticket-pane"]')),
+    ...Array.from(document.querySelectorAll('[data-test-id="workspace"]')),
+    ...Array.from(document.querySelectorAll('main, [role="main"]')),
+  ];
+
+  for (const el of candidates) {
+    if (isVisible(el)) {
+      return el;
+    }
+  }
+  return document.body;
+}
+
+function queryVisibleText(root: ParentNode, selectors: string[]): string {
   for (const selector of selectors) {
-    const el = document.querySelector<HTMLElement | HTMLInputElement>(selector);
-    if (!el) continue;
-    const text =
-      "value" in el && typeof el.value === "string" && el.value
-        ? el.value
-        : el.innerText || el.textContent || "";
-    const trimmed = text.trim();
-    if (trimmed) return trimmed;
+    const matches = Array.from(root.querySelectorAll(selector));
+    for (const el of matches) {
+      if (!isVisible(el)) continue;
+      const text =
+        el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+          ? el.value
+          : el.innerText || el.textContent || "";
+      const trimmed = text.trim();
+      if (trimmed) return trimmed;
+    }
   }
   return "";
 }
 
-function findCustomerEmail(): string | undefined {
-  const direct = queryFirstText([
-    '[data-test-id="requester-email"]',
-    '[data-test-id="user-profile-email"]',
-    '.requester_info a[href^="mailto:"]',
-    'a[href^="mailto:"]',
-  ]);
-  if (direct.includes("@")) {
-    return direct.replace(/^mailto:/i, "").trim();
-  }
-
-  const headerText = document.body.innerText.slice(0, 6000);
-  const match = headerText.match(
-    /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/,
-  );
-  return match ? match[0] : undefined;
+function isLikelyCustomerEmail(email: string): boolean {
+  const domain = email.split("@")[1]?.toLowerCase() ?? "";
+  return Boolean(domain && !INTERNAL_EMAIL_DOMAINS.has(domain));
 }
 
-function extractMessages(): ZendeskMessage[] {
-  const commentNodes = Array.from(
-    document.querySelectorAll<HTMLElement>(
-      '[data-test-id="omni-log-comment-item"], [data-test-id="ticket-audit-comment"], .zd-comment, .comment',
+function findCustomerEmail(root: HTMLElement): string | undefined {
+  const direct = queryVisibleText(root, [
+    '[data-test-id="customer-context-email"]',
+    '[data-test-id="essentials-email"]',
+    '[data-test-id="requester-email"]',
+    '[data-test-id="user-profile-email"]',
+    '[data-test-id="omni-requester-email"]',
+    'a[href^="mailto:"]',
+  ]);
+
+  if (direct.includes("@")) {
+    const clean = direct.replace(/^mailto:/i, "").trim();
+    if (isLikelyCustomerEmail(clean)) return clean;
+  }
+
+  const allEmails = (root.innerText || "").match(
+    /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g,
+  );
+  if (allEmails) {
+    const customer = allEmails.find(isLikelyCustomerEmail);
+    if (customer) return customer;
+    return allEmails[0];
+  }
+  return undefined;
+}
+
+function extractSidebarFields(root: HTMLElement): string {
+  const lines: string[] = [];
+  const fieldContainers = Array.from(
+    root.querySelectorAll(
+      '[data-test-id^="ticket-field"], [data-garden-id="forms.field"]',
     ),
   );
+
+  for (const field of fieldContainers) {
+    if (!isVisible(field)) continue;
+    const label =
+      field
+        .querySelector<HTMLElement>("label, [data-garden-id='forms.input_label']")
+        ?.innerText?.trim() ?? "";
+    const input = field.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
+      "input, textarea, select",
+    );
+    const val = input?.value?.trim() || field.innerText?.replace(label, "").trim() || "";
+    if (label && val) {
+      lines.push(`${label}: ${val.slice(0, 120)}`);
+    }
+  }
+
+  return lines.slice(0, 20).join("\n");
+}
+
+function extractMessages(root: HTMLElement): ZendeskMessage[] {
+  const commentNodes = Array.from(
+    root.querySelectorAll(
+      [
+        '[data-test-id="omni-log-comment-item"]',
+        '[data-test-id="omni-log-item"]',
+        '[data-test-id="ticket-audit-comment"]',
+        '[data-test-id="conversation-message"]',
+        ".zd-comment",
+        ".comment",
+      ].join(", "),
+    ),
+  ).filter(isVisible);
 
   const messages: ZendeskMessage[] = [];
   for (const node of commentNodes) {
@@ -51,13 +132,16 @@ function extractMessages(): ZendeskMessage[] {
     const author =
       node
         .querySelector<HTMLElement>(
-          '[data-test-id="omni-log-item-sender"], .actor_name, .author',
+          '[data-test-id="omni-log-item-sender"], [data-test-id="comment-author"], .actor_name, .author',
         )
         ?.innerText?.trim() || "Unknown";
 
+    const testId = (node.getAttribute("data-test-id") || "").toLowerCase();
+    const cls = (node.className || "").toLowerCase();
     const isAgent =
       node.getAttribute("data-is-agent") === "true" ||
-      node.className.toLowerCase().includes("agent");
+      cls.includes("agent") ||
+      testId.includes("agent");
 
     messages.push({
       author,
@@ -66,20 +150,26 @@ function extractMessages(): ZendeskMessage[] {
     });
   }
 
+  const sidebarSummary = extractSidebarFields(root);
   if (messages.length > 0) {
-    return messages.slice(-10);
+    if (sidebarSummary) {
+      messages.unshift({
+        author: "Zendesk Ticket Fields",
+        role: "unknown",
+        body: sidebarSummary,
+      });
+    }
+    return messages.slice(-12);
   }
-
-  const workspace =
-    document.querySelector<HTMLElement>(
-      '[data-test-id="ticket-pane"], main, [role="main"]',
-    ) ?? document.body;
 
   return [
     {
-      author: "Ticket Thread",
+      author: "Zendesk Workspace",
       role: "unknown",
-      body: (workspace.innerText || "").trim().slice(0, 5000),
+      body: [sidebarSummary, (root.innerText || "").trim()]
+        .filter(Boolean)
+        .join("\n\n")
+        .slice(0, 5500),
     },
   ];
 }
@@ -88,20 +178,25 @@ export function extractZendeskTicket(): ZendeskTicketPayload | null {
   const ticketId = getTicketIdFromUrl();
   if (!ticketId) return null;
 
-  const subject = queryFirstText([
+  const root = getActiveWorkspaceRoot(ticketId);
+
+  const subject = queryVisibleText(root, [
     'input[data-test-id="ticket-pane-subject"]',
     '[data-test-id="ticket-pane-subject"]',
+    'input[data-test-id="omni-header-subject"]',
     'input[aria-label="Subject"]',
     "h1",
   ]);
 
-  const customerName = queryFirstText([
+  const customerName = queryVisibleText(root, [
+    '[data-test-id="customer-context-name"]',
     '[data-test-id="requester-name"]',
+    '[data-test-id="omni-requester-name"]',
     '[data-test-id="ticket-pane-requester"] button',
   ]);
 
-  const customerEmail = findCustomerEmail();
-  const messages = extractMessages();
+  const customerEmail = findCustomerEmail(root);
+  const messages = extractMessages(root);
   const combined = `${subject} ${messages.map((m) => m.body).join(" ")}`;
   const orderMatch = combined.match(/#([0-9]{4,8})\b/);
 
@@ -116,9 +211,61 @@ export function extractZendeskTicket(): ZendeskTicketPayload | null {
   };
 }
 
+export function captureZendeskDomSnapshot() {
+  const ticketId = getTicketIdFromUrl();
+  const root = ticketId ? getActiveWorkspaceRoot(ticketId) : document.body;
+
+  const testIds = Array.from(root.querySelectorAll("[data-test-id]"))
+    .filter(isVisible)
+    .map((el) => ({
+      testId: el.getAttribute("data-test-id"),
+      tag: el.tagName.toLowerCase(),
+      role: el.getAttribute("role"),
+      ariaLabel: el.getAttribute("aria-label"),
+      textPreview:
+        el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+          ? el.value.slice(0, 120)
+          : (el as HTMLElement).innerText.trim().slice(0, 120),
+    }))
+    .slice(0, 150);
+
+  const editors = Array.from(
+    root.querySelectorAll('[contenteditable="true"], textarea'),
+  )
+    .filter(isVisible)
+    .map((el) => ({
+      tag: el.tagName.toLowerCase(),
+      testId: el.getAttribute("data-test-id"),
+      ariaLabel: el.getAttribute("aria-label"),
+      role: el.getAttribute("role"),
+      className: typeof el.className === "string" ? el.className.slice(0, 100) : "",
+    }));
+
+  const iframes = Array.from(document.querySelectorAll("iframe"))
+    .filter(isVisible)
+    .map((f) => ({
+      title: f.title,
+      src: f.src.slice(0, 140),
+    }));
+
+  return {
+    capturedAt: new Date().toISOString(),
+    url: window.location.href,
+    ticketId,
+    extractedTicket: extractZendeskTicket(),
+    visibleTestIds: testIds,
+    visibleEditors: editors,
+    visibleIframes: iframes,
+  };
+}
+
 export function insertReplyIntoZendesk(replyText: string): boolean {
+  const ticketId = getTicketIdFromUrl();
+  const root = ticketId ? getActiveWorkspaceRoot(ticketId) : document.body;
+
   const editorSelectors = [
     '[data-test-id="omnichannel-composer"] [contenteditable="true"]',
+    '[data-test-id="omni-composer"] [contenteditable="true"]',
     '.ck-editor__editable[contenteditable="true"]',
     '[role="textbox"][contenteditable="true"]',
     'textarea[data-test-id="omnichannel-composer-textarea"]',
@@ -126,21 +273,22 @@ export function insertReplyIntoZendesk(replyText: string): boolean {
   ];
 
   for (const selector of editorSelectors) {
-    const el = document.querySelector<HTMLElement | HTMLTextAreaElement>(selector);
-    if (!el) continue;
+    const matches = Array.from(root.querySelectorAll(selector));
+    for (const el of matches) {
+      if (!isVisible(el)) continue;
+      el.focus();
+      if (el instanceof HTMLTextAreaElement) {
+        el.value = replyText;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+        return true;
+      }
 
-    el.focus();
-    if (el instanceof HTMLTextAreaElement) {
-      el.value = replyText;
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-      el.dispatchEvent(new Event("change", { bubbles: true }));
-      return true;
-    }
-
-    if (el.isContentEditable) {
-      el.innerText = replyText;
-      el.dispatchEvent(new InputEvent("input", { bubbles: true, data: replyText }));
-      return true;
+      if (el.isContentEditable) {
+        el.innerText = replyText;
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, data: replyText }));
+        return true;
+      }
     }
   }
 

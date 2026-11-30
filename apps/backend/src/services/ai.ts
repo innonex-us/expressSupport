@@ -82,7 +82,7 @@ export class NvidiaAiService {
     const response = await client.chat.completions.create({
       model: env.NVIDIA_MODEL,
       temperature: 0.1,
-      max_tokens: 1200,
+      max_tokens: 2400,
       messages: [
         {
           role: "system",

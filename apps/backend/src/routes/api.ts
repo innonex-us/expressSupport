@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import {
   ExecuteTicketActionSchema,
@@ -66,5 +68,12 @@ export function registerApiRoutes(
 
   app.get("/api/records/today", async () => {
     return workflow.getTodayMetrics();
+  });
+
+  app.post("/api/debug/zendesk-dom", async (request, reply) => {
+    const outPath = path.resolve(process.cwd(), "./data/zendesk-dom-snapshot.json");
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, JSON.stringify(request.body, null, 2), "utf8");
+    return reply.send({ ok: true, savedTo: outPath });
   });
 }

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as esbuild from "esbuild";
+import { generateExtensionIcons } from "./generateIcons.mjs";
 
 const distDir = path.resolve("dist");
 fs.rmSync(distDir, { recursive: true, force: true });
@@ -10,7 +11,7 @@ await esbuild.build({
   entryPoints: {
     "background/serviceWorker": "src/background/serviceWorker.ts",
     "content/index": "src/content/index.ts",
-    "popup/popup": "src/popup/popup.ts",
+    "sidebar/sidebar": "src/sidebar/sidebar.ts",
   },
   bundle: true,
   outdir: distDir,
@@ -20,9 +21,10 @@ await esbuild.build({
   minify: false,
 });
 
+generateExtensionIcons(path.join(distDir, "icons"));
 fs.copyFileSync("manifest.json", path.join(distDir, "manifest.json"));
-fs.mkdirSync(path.join(distDir, "popup"), { recursive: true });
-fs.copyFileSync("src/popup/popup.html", path.join(distDir, "popup/popup.html"));
-fs.copyFileSync("src/popup/popup.css", path.join(distDir, "popup/popup.css"));
+fs.mkdirSync(path.join(distDir, "sidebar"), { recursive: true });
+fs.copyFileSync("src/sidebar/sidebar.html", path.join(distDir, "sidebar/sidebar.html"));
+fs.copyFileSync("src/sidebar/sidebar.css", path.join(distDir, "sidebar/sidebar.css"));
 
-console.log("Built Chrome extension into apps/extension/dist");
+console.log("Built Chrome extension (sidebar + SVG/PNG icons) into apps/extension/dist");
