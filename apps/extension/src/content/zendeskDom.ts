@@ -38,6 +38,20 @@ function getActiveWorkspaceRoot(ticketId: string): HTMLElement {
   return document.body;
 }
 
+const EMAIL_PATTERN = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+
+function getSearchScopes(root: HTMLElement): ParentNode[] {
+  const scopes: ParentNode[] = [root];
+  const workspace = root.closest<HTMLElement>(
+    '[data-test-id="workspace"], [data-test-id="ticket-workspace"], main, [role="main"]',
+  );
+  if (workspace && !scopes.includes(workspace)) {
+    scopes.push(workspace);
+  }
+  scopes.push(document);
+  return scopes;
+}
+
 function queryVisibleText(root: ParentNode, selectors: string[]): string {
   for (const selector of selectors) {
     const matches = Array.from(root.querySelectorAll(selector));
@@ -54,35 +68,79 @@ function queryVisibleText(root: ParentNode, selectors: string[]): string {
   return "";
 }
 
+function queryVisibleTextAcross(scopes: ParentNode[], selectors: string[]): string {
+  for (const scope of scopes) {
+    const found = queryVisibleText(scope, selectors);
+    if (found) return found;
+  }
+  return "";
+}
+
 function isLikelyCustomerEmail(email: string): boolean {
   const domain = email.split("@")[1]?.toLowerCase() ?? "";
   return Boolean(domain && !INTERNAL_EMAIL_DOMAINS.has(domain));
 }
 
+function extractCandidateEmails(el: HTMLElement): string[] {
+  const rawSources = [
+    el.getAttribute("title") || "",
+    el.getAttribute("href")?.replace(/^mailto:/i, "") || "",
+    el.getAttribute("aria-label") || "",
+    el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+      ? el.value
+      : el.innerText || el.textContent || "",
+    el.closest<HTMLElement>('[title*="@"]')?.getAttribute("title") || "",
+  ];
+
+  const found: string[] = [];
+  for (const raw of rawSources) {
+    const matches = raw.match(EMAIL_PATTERN);
+    if (!matches) continue;
+    for (const match of matches) {
+      if (!found.includes(match)) found.push(match);
+    }
+  }
+  return found;
+}
+
 function findCustomerEmail(root: HTMLElement): string | undefined {
-  const direct = queryVisibleText(root, [
+  const scopes = getSearchScopes(root);
+  const selectors = [
+    '[data-test-id="email-value-test-id"]',
     '[data-test-id="customer-context-email"]',
     '[data-test-id="essentials-email"]',
     '[data-test-id="requester-email"]',
     '[data-test-id="user-profile-email"]',
     '[data-test-id="omni-requester-email"]',
+    '[data-test-id*="customer-context"] [title*="@"]',
+    '[data-test-id*="essentials"] [title*="@"]',
     'a[href^="mailto:"]',
-  ]);
+  ];
 
-  if (direct.includes("@")) {
-    const clean = direct.replace(/^mailto:/i, "").trim();
-    if (isLikelyCustomerEmail(clean)) return clean;
+  for (const scope of scopes) {
+    for (const selector of selectors) {
+      const matches = Array.from(scope.querySelectorAll<HTMLElement>(selector));
+      for (const el of matches) {
+        if (!isVisible(el)) continue;
+        const emails = extractCandidateEmails(el);
+        const customer = emails.find(isLikelyCustomerEmail);
+        if (customer) return customer;
+      }
+    }
   }
 
-  const allEmails = (root.innerText || "").match(
-    /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g,
-  );
-  if (allEmails) {
-    const customer = allEmails.find(isLikelyCustomerEmail);
-    if (customer) return customer;
-    return allEmails[0];
+  for (const scope of scopes) {
+    const text =
+      scope instanceof HTMLElement ? scope.innerText : document.body?.innerText || "";
+    const allEmails = text.match(EMAIL_PATTERN);
+    if (allEmails) {
+      const customer = allEmails.find(isLikelyCustomerEmail);
+      if (customer) return customer;
+    }
   }
-  return undefined;
+
+  const fallback = (root.innerText || "").match(EMAIL_PATTERN);
+  return fallback?.[0];
 }
 
 function extractSidebarFields(root: HTMLElement): string {
@@ -402,7 +460,7 @@ export function extractZendeskTicketSync(): ZendeskTicketPayload | null {
     "h1",
   ]);
 
-  const customerName = queryVisibleText(root, [
+  const customerName = queryVisibleTextAcross(getSearchScopes(root), [
     '[data-test-id="customer-context-name"]',
     '[data-test-id="requester-name"]',
     '[data-test-id="omni-requester-name"]',

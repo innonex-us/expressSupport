@@ -336,7 +336,6 @@ class SidebarController {
       });
 
       this.analysis = result;
-      this.liveProgressCollapsed = true;
       this.banner = { kind: "success", text: "Analysis complete. Review draft before inserting." };
       await this.persistTabStates();
       await this.refreshHealthAndMetrics();
@@ -833,12 +832,12 @@ class SidebarController {
           <div class="card">
             <div class="card-header">
               <span class="section-label">${ICONS.alertTriangle}<span>Detected Issue</span></span>
-              <div class="header-badges">
-                <span class="category-tag">${escapeHtml(this.analysis.issue.category)}</span>
-                <span class="pill priority-${escapeHtml(this.analysis.issue.priority.toLowerCase())}">${escapeHtml(this.analysis.issue.priority)} Priority</span>
-              </div>
+              <span class="pill priority-${escapeHtml(this.analysis.issue.priority.toLowerCase())}">${escapeHtml(this.analysis.issue.priority)} Priority</span>
             </div>
-            <div class="issue-reason">${escapeHtml(this.analysis.issue.reason)}</div>
+            <div class="issue-row">
+              <span class="category-tag">${escapeHtml(this.analysis.issue.category)}</span>
+              <span class="issue-reason">${escapeHtml(this.analysis.issue.reason)}</span>
+            </div>
           </div>
         `
             : ""
@@ -1082,7 +1081,6 @@ class SidebarController {
         this.analysis.suggestedReply = (e.target as HTMLTextAreaElement).value;
         void this.persistTabStates();
       }
-      this.autoSizeDraftTextarea();
     });
     document.getElementById("btn-resolved")?.addEventListener("click", () => void this.handleExecute("mark_resolved"));
     document.getElementById("btn-warehouse")?.addEventListener("click", () => void this.handleExecute("knock_warehouse"));
@@ -1090,15 +1088,7 @@ class SidebarController {
     document.getElementById("btn-sync-daily")?.addEventListener("click", () => void this.handleSyncDailyRecord());
     document.getElementById("btn-save")?.addEventListener("click", () => void this.handleSaveSettings());
     document.getElementById("btn-capture-dom")?.addEventListener("click", () => void this.handleCaptureDom());
-    this.autoSizeDraftTextarea();
     window.scrollTo(0, prevScrollY);
-  }
-
-  private autoSizeDraftTextarea() {
-    const el = document.getElementById("draft-reply") as HTMLTextAreaElement | null;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(Math.max(el.scrollHeight + 2, 184), 320)}px`;
   }
 }
 
