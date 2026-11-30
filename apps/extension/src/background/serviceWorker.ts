@@ -301,7 +301,7 @@ async function mainWorldInsertDraftAndCc(
       }
     }
 
-    // 3) Try document.execCommand("insertText")
+    // 3) Try document.execCommand("insertHTML") then ("insertText")
     if (!inserted) {
       try {
         const sel = window.getSelection();
@@ -312,10 +312,16 @@ async function mainWorldInsertDraftAndCc(
           sel.removeAllRanges();
           sel.addRange(range);
         }
-        const ok = document.execCommand("insertText", false, replyText);
-        if (ok && editor.innerText.includes(replyText.slice(0, 20))) {
+        const okHtml = document.execCommand("insertHTML", false, htmlBody);
+        if (okHtml && editor.innerText.includes(replyText.slice(0, 20))) {
           inserted = true;
-          method = "execCommand";
+          method = "execCommand-html";
+        } else {
+          const ok = document.execCommand("insertText", false, replyText);
+          if (ok && editor.innerText.includes(replyText.slice(0, 20))) {
+            inserted = true;
+            method = "execCommand";
+          }
         }
       } catch {
         // fall through

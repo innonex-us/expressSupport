@@ -640,6 +640,16 @@ function insertIntoContentEditable(el: HTMLElement, replyText: string): boolean 
   const doc = el.ownerDocument;
   const win = doc.defaultView ?? window;
 
+  const escapeHtml = (s: string) =>
+    s
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  const paragraphs = replyText
+    .split(/\n{2,}/)
+    .map((block) => `<p>${escapeHtml(block).replace(/\n/g, "<br>")}</p>`)
+    .join("");
+
   try {
     const selection = win.getSelection();
     if (selection) {
@@ -647,6 +657,11 @@ function insertIntoContentEditable(el: HTMLElement, replyText: string): boolean 
       range.selectNodeContents(el);
       selection.removeAllRanges();
       selection.addRange(range);
+    }
+
+    const insertedViaHtml = doc.execCommand("insertHTML", false, paragraphs);
+    if (insertedViaHtml && el.innerText.trim().length > 0) {
+      return true;
     }
 
     const insertedViaExec = doc.execCommand("insertText", false, replyText);
@@ -660,6 +675,7 @@ function insertIntoContentEditable(el: HTMLElement, replyText: string): boolean 
   try {
     const dt = new DataTransfer();
     dt.setData("text/plain", replyText);
+    dt.setData("text/html", paragraphs);
     const pasteEvent = new ClipboardEvent("paste", {
       bubbles: true,
       cancelable: true,
@@ -674,11 +690,7 @@ function insertIntoContentEditable(el: HTMLElement, replyText: string): boolean 
   }
 
   // Last-resort DOM paragraph write + input events
-  const paragraphs = replyText
-    .split(/\n{2,}/)
-    .map((block) => `<p>${block.replace(/\n/g, "<br>")}</p>`)
-    .join("");
-  el.innerHTML = paragraphs || `<p>${replyText}</p>`;
+  el.innerHTML = paragraphs || `<p>${escapeHtml(replyText)}</p>`;
   el.dispatchEvent(
     new InputEvent("beforeinput", {
       bubbles: true,

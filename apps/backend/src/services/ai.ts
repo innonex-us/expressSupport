@@ -53,6 +53,66 @@ function extractJsonObject(raw: string): unknown {
   }
 }
 
+function formatReplyWithBestRegards(rawReply: string): string {
+  const brandSignOff = `Best regards,\n${env.BRAND_NAME} Customer Support`;
+
+  let text = rawReply
+    .replace(/\r\n/g, "\n")
+    .replace(/\\n/g, "\n")
+    .trim();
+
+  if (!text) {
+    return `Hello,\n\nThank you for reaching out to ${env.BRAND_NAME}.\n\n${brandSignOff}`;
+  }
+
+  // Strip any existing sign-off so we consistently close with "Best regards," on new lines
+  text = text
+    .replace(
+      /(?:\n+|(?<=[.!?])\s+)(?:best\s*regards|warm\s*regards|kind\s*regards|regards|sincerely|best)[,!]*\s*(?:\n[\s\S]*|\s+[A-Z][^\n]{0,80})?$/i,
+      "",
+    )
+    .replace(
+      /\n+(?:thanks|thank\s+you)[,!]*\s*(?:\n+(?:the\s+)?(?:hawke|customer|support)[^\n]*){1,2}$/i,
+      "",
+    )
+    .trim();
+
+  // Separate opening greeting onto its own paragraph
+  text = text.replace(
+    /^((?:hi|hello|dear|good\s+(?:morning|afternoon|evening))[^,\n]{0,60},)\s+/i,
+    "$1\n\n",
+  );
+
+  // Split dense single-paragraph bodies into clean 2-sentence paragraphs
+  const parts = text
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const normalizedParagraphs: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const block = parts[i];
+    if (i === 0 && /^(hi|hello|dear|good\s+)/i.test(block) && block.length < 70) {
+      normalizedParagraphs.push(block);
+      continue;
+    }
+
+    if (!block.includes("\n")) {
+      const sentences = block.split(/(?<=[.!?])\s+(?=[A-Z0-9])/);
+      if (sentences.length >= 3) {
+        for (let s = 0; s < sentences.length; s += 2) {
+          normalizedParagraphs.push(sentences.slice(s, s + 2).join(" "));
+        }
+        continue;
+      }
+    }
+
+    normalizedParagraphs.push(block);
+  }
+
+  return `${normalizedParagraphs.join("\n\n")}\n\n${brandSignOff}`;
+}
+
 export class NvidiaAiService {
   private client: OpenAI | null;
 
@@ -182,6 +242,11 @@ Decision rules:
      - priority: "High" (damaged, wrong/missing item, lost/stuck delivery, urgent/angry customer), "Medium" (packaging complaint or minor delay), or "Low"
 3. "needs_review": Use when the order cannot be located, the request is ambiguous, or involves complex refunds/chargebacks/fraud requiring human judgment. Still provide a helpful draft reply asking for clarification if needed.
 4. IMAGES: If images are attached from the customer/ticket, inspect every image carefully (check for damage, defects, wrong item/color/size, packaging condition, shipping labels, or jacket & inside tag/label verification photos) and explicitly reflect what you see in "summary", "issue.reason", and "suggestedReply".
+5. REPLY FORMATTING (MANDATORY FOR ALL REPLIES):
+   - Format "suggestedReply" with clean line breaks and blank lines (\\n\\n) between the greeting, each short body paragraph, and the closing — never return a single wall of text.
+   - ALWAYS end every "suggestedReply" on new lines with:
+Best regards,
+${env.BRAND_NAME} Customer Support
 
 Return ONLY JSON matching:
 {
@@ -192,7 +257,7 @@ Return ONLY JSON matching:
   "issue": { "category": ..., "reason": ..., "priority": "High"|"Medium"|"Low" } | null
 }`;
 
-    return this.chatJson(
+    const result = await this.chatJson(
       systemPrompt,
       JSON.stringify({
         ticket: {
@@ -208,6 +273,11 @@ Return ONLY JSON matching:
       TicketTriageOutputSchema,
       ticket.images ?? [],
     );
+
+    return {
+      ...result,
+      suggestedReply: formatReplyWithBestRegards(result.suggestedReply),
+    };
   }
 
   async extractTodosFromEmail(email: {
