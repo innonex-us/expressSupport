@@ -81,6 +81,7 @@ class SidebarController {
   private liveSteps: LiveStep[] = [];
   private liveProgressCollapsed = true;
   private deliveryCollapsed = true;
+  private draftEmailCollapsed = false;
   private openStockIndexes = new Set<number>();
   private banner: { kind: "info" | "success" | "error"; text: string } | null = null;
   private tabStates = new Map<number, TabSessionState>();
@@ -548,6 +549,81 @@ class SidebarController {
     if (draftEl && this.analysis) {
       this.analysis.suggestedReply = draftEl.value;
     }
+    if (this.analysis?.draftEmail) {
+      const toEl = document.getElementById("draft-email-to") as HTMLInputElement | null;
+      const subjectEl = document.getElementById("draft-email-subject") as HTMLInputElement | null;
+      const bodyEl = document.getElementById("draft-email-body") as HTMLTextAreaElement | null;
+      if (toEl) this.analysis.draftEmail.to = toEl.value.trim() || null;
+      if (subjectEl) this.analysis.draftEmail.subject = subjectEl.value;
+      if (bodyEl) this.analysis.draftEmail.body = bodyEl.value;
+    }
+  }
+
+  private async handleSaveEmailDraft() {
+    this.syncDraftFromDom();
+    const draft = this.analysis?.draftEmail;
+    if (!draft) return;
+
+    const to = (draft.to ?? "").trim();
+    const subject = draft.subject.trim();
+    const text = draft.body.trim();
+    if (!to) {
+      this.banner = { kind: "error", text: "Enter a recipient email in 'To' before saving draft." };
+      this.render();
+      return;
+    }
+    if (!subject || !text) {
+      this.banner = { kind: "error", text: "Subject and email body are required." };
+      this.render();
+      return;
+    }
+
+    this.loading = true;
+    this.banner = { kind: "info", text: "Creating email draft..." };
+    this.render();
+
+    try {
+      const res = await sendBg<{
+        provider: string;
+        id: string;
+        webUrl: string | null;
+      }>({
+        type: "CREATE_EMAIL_DRAFT",
+        payload: {
+          to,
+          ...(draft.cc ? { cc: draft.cc } : {}),
+          subject,
+          text,
+        },
+      });
+      if (this.analysis) {
+        this.analysis.emailDraftId = res.id;
+        this.analysis.emailDraftUrl = res.webUrl;
+        void this.persistTabStates();
+      }
+      this.banner = {
+        kind: "success",
+        text: `Draft email saved to ${res.provider.toUpperCase()} Drafts.`,
+      };
+    } catch (err) {
+      this.banner = {
+        kind: "error",
+        text: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      this.loading = false;
+      this.render();
+    }
+  }
+
+  private async handleCopyEmailDraft() {
+    this.syncDraftFromDom();
+    const draft = this.analysis?.draftEmail;
+    if (!draft) return;
+    const text = `Subject: ${draft.subject}\n\n${draft.body}`;
+    await navigator.clipboard.writeText(text).catch(() => undefined);
+    this.banner = { kind: "success", text: "Draft email copied to clipboard." };
+    this.render();
   }
 
   private async handleCopyDraft() {
@@ -742,6 +818,121 @@ class SidebarController {
     `;
   }
 
+  private renderTriageTodosCard(): string {
+    const todos = this.analysis?.todos ?? [];
+    if (todos.length === 0) return "";
+    const urls = this.analysis?.notionTodoUrls ?? [];
+
+    const itemsHtml = todos
+      .map((t, idx) => {
+        const url = urls[idx] ?? null;
+        const prioCls = `priority-${escapeHtml(t.priority.toLowerCase())}`;
+        return `
+          <div class="triage-todo-item">
+            <div class="triage-todo-top">
+              <span class="pill ${prioCls}">${escapeHtml(t.priority)}</span>
+              <span class="triage-todo-task">${escapeHtml(t.task)}</span>
+            </div>
+            ${
+              t.notes || t.dueDate || url
+                ? `<div class="triage-todo-meta">
+                    ${t.notes ? `<span class="triage-todo-notes">${escapeHtml(t.notes)}</span>` : ""}
+                    <span class="triage-todo-links">
+                      ${t.dueDate ? `<span class="mono">Due ${escapeHtml(t.dueDate)}</span>` : ""}
+                      ${url ? `<a class="link-chip" href="${escapeHtml(url)}" target="_blank"><span>Notion</span>${ICONS.externalLink}</a>` : ""}
+                    </span>
+                  </div>`
+                : ""
+            }
+          </div>
+        `;
+      })
+      .join("");
+
+    return `
+      <div class="card">
+        <div class="card-header">
+          <span class="section-label">${ICONS.listTodo}<span>AI Triage Todo List</span></span>
+          <span class="pill mono">${todos.length} ${todos.length === 1 ? "task" : "tasks"}</span>
+        </div>
+        <div class="triage-todos-list">${itemsHtml}</div>
+      </div>
+    `;
+  }
+
+  private renderDraftEmailCard(): string {
+    const draft = this.analysis?.draftEmail;
+    if (!draft) return "";
+
+    const isCollapsed = this.draftEmailCollapsed;
+    const audienceLabel =
+      draft.audience === "warehouse"
+        ? "Warehouse"
+        : draft.audience === "internal"
+          ? "Internal"
+          : "Customer";
+    const draftUrl = this.analysis?.emailDraftUrl ?? null;
+    const providerLabel = (this.health?.emailProvider || "gmail").toUpperCase();
+
+    return `
+      <div class="card${isCollapsed ? " is-collapsed" : ""}">
+        <button
+          type="button"
+          class="card-header-toggle"
+          id="btn-toggle-draft-email"
+          aria-expanded="${!isCollapsed}"
+          aria-controls="draft-email-card-body"
+          title="${isCollapsed ? "Expand Draft Email" : "Collapse Draft Email"}"
+        >
+          <span class="section-label">${ICONS.mail}<span>Draft Email</span></span>
+          <span class="card-header-right">
+            <span class="pill ${draft.audience === "warehouse" ? "knock_warehouse" : "resolve"}">${audienceLabel}</span>
+            ${draftUrl ? `<span class="status-tag ok">Saved</span>` : ""}
+            <span class="collapse-chevron">${ICONS.chevronDown}</span>
+          </span>
+        </button>
+
+        ${
+          isCollapsed
+            ? ""
+            : `<div class="draft-email-body" id="draft-email-card-body">
+                <label class="field-label">
+                  <span>To</span>
+                  <input id="draft-email-to" class="mono" type="text" value="${escapeHtml(draft.to ?? "")}" placeholder="recipient@example.com" />
+                </label>
+                ${
+                  draft.cc
+                    ? `<div class="draft-email-cc">CC: <span class="mono">${escapeHtml(draft.cc)}</span></div>`
+                    : ""
+                }
+                <label class="field-label">
+                  <span>Subject</span>
+                  <input id="draft-email-subject" type="text" value="${escapeHtml(draft.subject)}" />
+                </label>
+                <textarea id="draft-email-body" class="draft-email-textarea">${escapeHtml(draft.body)}</textarea>
+                <div class="row">
+                  <button type="button" class="btn btn-secondary" id="btn-copy-email-draft">
+                    ${ICONS.copy}
+                    <span>Copy Email</span>
+                  </button>
+                  <button type="button" class="btn btn-primary" id="btn-save-email-draft" ${this.loading ? "disabled" : ""}>
+                    ${ICONS.mail}
+                    <span>${draftUrl ? `Re-Save ${providerLabel} Draft` : `Save ${providerLabel} Draft`}</span>
+                  </button>
+                </div>
+                ${
+                  draftUrl
+                    ? `<div class="link-chips">
+                        <a class="link-chip" href="${escapeHtml(draftUrl)}" target="_blank">${ICONS.mail}<span>Open Draft in ${providerLabel}</span>${ICONS.externalLink}</a>
+                      </div>`
+                    : ""
+                }
+              </div>`
+        }
+      </div>
+    `;
+  }
+
   private renderHealthChip(label: string, ok: boolean): string {
     return `<span class="health-chip ${ok ? "ok" : "miss"}">${ok ? ICONS.checkCircle : ICONS.xCircle}<span>${escapeHtml(label)}</span></span>`;
   }
@@ -918,6 +1109,8 @@ class SidebarController {
               : ""
           }
         </div>
+
+        ${this.renderTriageTodosCard()}
 
         <div class="card">
           <div class="card-header">
@@ -1097,6 +1290,8 @@ class SidebarController {
             <span>Knock Warehouse & Log to Notion</span>
           </button>
         </div>
+
+        ${this.renderDraftEmailCard()}
       `
           : ""
       }
@@ -1304,6 +1499,17 @@ class SidebarController {
       void this.persistTabStates();
       this.render();
     });
+    document.getElementById("btn-toggle-draft-email")?.addEventListener("click", () => {
+      this.syncDraftFromDom();
+      this.draftEmailCollapsed = !this.draftEmailCollapsed;
+      void this.persistTabStates();
+      this.render();
+    });
+    document.getElementById("btn-copy-email-draft")?.addEventListener("click", () => void this.handleCopyEmailDraft());
+    document.getElementById("btn-save-email-draft")?.addEventListener("click", () => void this.handleSaveEmailDraft());
+    document.getElementById("draft-email-to")?.addEventListener("input", () => this.syncDraftFromDom());
+    document.getElementById("draft-email-subject")?.addEventListener("input", () => this.syncDraftFromDom());
+    document.getElementById("draft-email-body")?.addEventListener("input", () => this.syncDraftFromDom());
     this.root
       .querySelectorAll<HTMLDetailsElement>("details.stock-collapse[data-stock-idx]")
       .forEach((detailsEl) => {

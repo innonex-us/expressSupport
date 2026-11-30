@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import {
+  CreateEmailDraftSchema,
   ExecuteTicketActionSchema,
   ZendeskTicketPayloadSchema,
 } from "@express-supports/shared";
@@ -98,6 +99,18 @@ export function registerApiRoutes(
 
   app.post("/api/emails/sync-todos", async (_request, reply) => {
     const result = await workflow.syncEmailsToTodos();
+    return reply.send(result);
+  });
+
+  app.post("/api/emails/draft", async (request, reply) => {
+    const parsed = CreateEmailDraftSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: "Invalid draft email payload",
+        details: parsed.error.flatten(),
+      });
+    }
+    const result = await workflow.createEmailDraft(parsed.data);
     return reply.send(result);
   });
 

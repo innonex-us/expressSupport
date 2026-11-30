@@ -91,10 +91,22 @@ export class SupportStore {
         notion_report_page_id TEXT,
         synced_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS ticket_todos (
+        ticket_id TEXT NOT NULL,
+        task_key TEXT NOT NULL,
+        notion_page_id TEXT,
+        notion_url TEXT,
+        date_key TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (ticket_id, task_key)
+      );
     `);
 
     this.safeAddColumn("processed_tickets", "notion_page_id TEXT");
     this.safeAddColumn("processed_tickets", "issue_category TEXT");
+    this.safeAddColumn("processed_tickets", "email_draft_id TEXT");
+    this.safeAddColumn("processed_tickets", "email_draft_url TEXT");
     this.safeAddColumn("daily_records", "notion_report_page_id TEXT");
   }
 
@@ -139,18 +151,69 @@ export class SupportStore {
   getTicketNotionState(ticketId: string): {
     notionPageId: string | null;
     notionIssueUrl: string | null;
+    emailDraftId: string | null;
+    emailDraftUrl: string | null;
   } {
     const row = this.db
       .prepare(
-        "SELECT notion_page_id, notion_issue_url FROM processed_tickets WHERE ticket_id = ?",
+        "SELECT notion_page_id, notion_issue_url, email_draft_id, email_draft_url FROM processed_tickets WHERE ticket_id = ?",
       )
       .get(ticketId) as
-      | { notion_page_id: string | null; notion_issue_url: string | null }
+      | {
+          notion_page_id: string | null;
+          notion_issue_url: string | null;
+          email_draft_id: string | null;
+          email_draft_url: string | null;
+        }
       | undefined;
     return {
       notionPageId: row?.notion_page_id ?? null,
       notionIssueUrl: row?.notion_issue_url ?? null,
+      emailDraftId: row?.email_draft_id ?? null,
+      emailDraftUrl: row?.email_draft_url ?? null,
     };
+  }
+
+  saveTicketEmailDraft(
+    ticketId: string,
+    draftId: string,
+    draftUrl: string | null,
+  ): void {
+    this.db
+      .prepare(
+        `UPDATE processed_tickets
+         SET email_draft_id = ?, email_draft_url = ?, updated_at = ?
+         WHERE ticket_id = ?`,
+      )
+      .run(draftId, draftUrl, new Date().toISOString(), ticketId);
+  }
+
+  getTicketTodoUrl(ticketId: string, task: string): string | null {
+    const taskKey = task.trim().toLowerCase().slice(0, 160);
+    const row = this.db
+      .prepare(
+        "SELECT notion_url FROM ticket_todos WHERE ticket_id = ? AND task_key = ?",
+      )
+      .get(ticketId, taskKey) as { notion_url: string | null } | undefined;
+    return row?.notion_url ?? null;
+  }
+
+  saveTicketTodo(
+    ticketId: string,
+    task: string,
+    notionPageId: string,
+    notionUrl: string,
+  ): void {
+    const now = new Date().toISOString();
+    const dateKey = now.slice(0, 10);
+    const taskKey = task.trim().toLowerCase().slice(0, 160);
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO ticket_todos (
+          ticket_id, task_key, notion_page_id, notion_url, date_key, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(ticketId, taskKey, notionPageId, notionUrl, dateKey, now);
   }
 
   saveTicketNotionPage(
@@ -403,6 +466,14 @@ export class SupportStore {
       )
       .get(dateKey) as Record<string, number>;
 
+    const ticketTodoStats = this.db
+      .prepare(
+        `SELECT COUNT(*) AS ticketTodosCreated
+         FROM ticket_todos
+         WHERE date_key = ?`,
+      )
+      .get(dateKey) as Record<string, number>;
+
     return {
       date: dateKey,
       ticketsAnalyzed: Number(ticketStats?.ticketsAnalyzed ?? 0),
@@ -410,7 +481,9 @@ export class SupportStore {
       warehouseKnocked: Number(ticketStats?.warehouseKnocked ?? 0),
       issuesLogged: Number(ticketStats?.issuesLogged ?? 0),
       emailsScanned: Number(emailStats?.emailsScanned ?? 0),
-      todosCreated: Number(emailStats?.todosCreated ?? 0),
+      todosCreated:
+        Number(emailStats?.todosCreated ?? 0) +
+        Number(ticketTodoStats?.ticketTodosCreated ?? 0),
     };
   }
 

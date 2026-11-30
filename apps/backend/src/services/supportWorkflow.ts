@@ -1,6 +1,8 @@
 import type {
   AnalyzeProgressEvent,
+  CreateEmailDraftInput,
   DailyMetrics,
+  DraftEmail,
   ExecuteTicketAction,
   ExecuteTicketActionResponse,
   TicketAnalysisResult,
@@ -119,17 +121,38 @@ export class SupportWorkflowService {
       issueCategory,
     });
 
+    const todos = triage.todos ?? [];
+    const resolvedDraftEmail: DraftEmail | null = triage.draftEmail
+      ? {
+          ...triage.draftEmail,
+          to:
+            triage.draftEmail.to ||
+            (triage.draftEmail.audience === "warehouse"
+              ? env.WAREHOUSE_EMAIL.join(", ") || null
+              : resolvedEmail || null),
+          cc:
+            triage.draftEmail.cc ||
+            (triage.draftEmail.audience === "warehouse"
+              ? env.WAREHOUSE_CC_EMAILS.join(", ") || null
+              : null),
+        }
+      : null;
+
+    const existing = this.store.getTicketNotionState(payload.ticketId);
     let notionTrackerUrl: string | null = null;
     let notionAnalysisUrl: string | null = null;
+    const notionTodoUrls: string[] = [];
+    let emailDraftId: string | null = existing.emailDraftId;
+    let emailDraftUrl: string | null = existing.emailDraftUrl;
+
     if (this.notion.isConfigured()) {
       const tNotion = Date.now();
       emit({
         step: "sync_notion",
         status: "running",
-        detail: "Saving timestamped analysis, Followup Tracker & Product Analytics...",
+        detail: "Saving tracker, todos, draft email & Product Analytics...",
       });
 
-      const existing = this.store.getTicketNotionState(payload.ticketId);
       const followup: FollowupOption =
         triage.decision === "knock_warehouse"
           ? "Needs Warehouse"
@@ -196,12 +219,84 @@ export class SupportWorkflowService {
       });
       notionAnalysisUrl = loggedAnalysis.url;
 
+      let createdTodosCount = 0;
+      for (const todo of todos) {
+        const existingTodoUrl = this.store.getTicketTodoUrl(
+          payload.ticketId,
+          todo.task,
+        );
+        if (existingTodoUrl) {
+          notionTodoUrls.push(existingTodoUrl);
+          continue;
+        }
+        const createdTodo = await this.notion.createTodo(todo, "Zendesk");
+        this.store.saveTicketTodo(
+          payload.ticketId,
+          todo.task,
+          createdTodo.id,
+          createdTodo.url,
+        );
+        notionTodoUrls.push(createdTodo.url);
+        createdTodosCount += 1;
+      }
+
+      if (
+        this.email.isConfigured() &&
+        resolvedDraftEmail?.to &&
+        !emailDraftId
+      ) {
+        try {
+          const draft = await this.email.createDraft({
+            to: resolvedDraftEmail.to,
+            cc: resolvedDraftEmail.cc ?? undefined,
+            subject: resolvedDraftEmail.subject,
+            text: resolvedDraftEmail.body,
+          });
+          emailDraftId = draft.id;
+          emailDraftUrl = draft.webUrl;
+          this.store.saveTicketEmailDraft(
+            payload.ticketId,
+            draft.id,
+            draft.webUrl,
+          );
+        } catch {
+          // Non-fatal: user can still copy or click Save Draft in the sidebar
+        }
+      }
+
+      const extras = [
+        createdTodosCount > 0 ? `${createdTodosCount} todo(s)` : "",
+        emailDraftId ? `${this.email.name} draft` : "",
+      ].filter(Boolean);
+
       emit({
         step: "sync_notion",
         status: "done",
-        detail: `Saved analysis log, tracker & ${affectedProducts.length} product(s) to Notion`,
+        detail: `Saved tracker, ${affectedProducts.length} product(s)${extras.length ? ` & ${extras.join(", ")}` : ""}`,
         elapsedMs: Date.now() - tNotion,
       });
+    } else if (
+      this.email.isConfigured() &&
+      resolvedDraftEmail?.to &&
+      !emailDraftId
+    ) {
+      try {
+        const draft = await this.email.createDraft({
+          to: resolvedDraftEmail.to,
+          cc: resolvedDraftEmail.cc ?? undefined,
+          subject: resolvedDraftEmail.subject,
+          text: resolvedDraftEmail.body,
+        });
+        emailDraftId = draft.id;
+        emailDraftUrl = draft.webUrl;
+        this.store.saveTicketEmailDraft(
+          payload.ticketId,
+          draft.id,
+          draft.webUrl,
+        );
+      } catch {
+        // Non-fatal
+      }
     }
 
     emit({
@@ -220,6 +315,11 @@ export class SupportWorkflowService {
       summary: triage.summary,
       suggestedReply: triage.suggestedReply,
       issue: triage.issue,
+      todos,
+      notionTodoUrls,
+      draftEmail: resolvedDraftEmail,
+      emailDraftId,
+      emailDraftUrl,
       notionTrackerUrl,
       notionAnalysisUrl,
     };
@@ -317,23 +417,23 @@ export class SupportWorkflowService {
       await this.email.sendEmail({
         to: env.WAREHOUSE_EMAIL,
         cc: env.WAREHOUSE_CC_EMAILS,
-        subject: `[${issue.priority} Priority] Warehouse Check — ${orderRef} / Zendesk #${payload.ticketId}`,
+        subject: `[${issue.priority}] ${orderRef} / Ticket #${payload.ticketId} — ${issue.category}`,
         text: [
-          `Hello Warehouse Team,`,
+          `Hi Warehouse Team,`,
           ``,
-          `Please check the following customer issue:`,
-          `- Zendesk Ticket: #${payload.ticketId}`,
-          `- Shopify Order: ${orderRef}`,
-          `- Customer Email: ${payload.customerEmail ?? "N/A"}`,
-          `- Category: ${issue.category}`,
-          `- Priority: ${issue.priority}`,
-          `- Reason: ${issue.reason}`,
-          payload.warehouseNotes ? `- Agent Notes: ${payload.warehouseNotes}` : "",
-          notionIssueUrl ? `- Notion Tracker: ${notionIssueUrl}` : "",
+          `Please check ${orderRef} (Ticket #${payload.ticketId}, ${payload.customerEmail ?? "no email"}):`,
+          `${issue.category} (${issue.priority}): ${issue.reason}`,
+          payload.warehouseNotes && payload.warehouseNotes !== issue.reason
+            ? `Notes: ${payload.warehouseNotes}`
+            : "",
+          notionIssueUrl ? `Tracker: ${notionIssueUrl}` : "",
           ``,
           `Please reply with an update so we can inform the customer.`,
+          ``,
+          `Best regards,`,
+          `${env.BRAND_NAME} Customer Support`,
         ]
-          .filter(Boolean)
+          .filter((line, idx, arr) => line !== "" || (idx > 0 && arr[idx - 1] !== ""))
           .join("\n"),
       });
       warehouseEmailSent = true;
@@ -371,6 +471,29 @@ export class SupportWorkflowService {
       notionIssueUrl,
       warehouseEmailSent,
       message: parts.join(" • ") || "Action recorded locally",
+    };
+  }
+
+  async createEmailDraft(input: CreateEmailDraftInput): Promise<{
+    provider: string;
+    id: string;
+    webUrl: string | null;
+  }> {
+    if (!this.email.isConfigured()) {
+      throw new Error(
+        `Email provider "${this.email.name}" is not configured yet in .env.`,
+      );
+    }
+    const draft = await this.email.createDraft({
+      to: input.to,
+      cc: input.cc,
+      subject: input.subject,
+      text: input.text,
+    });
+    return {
+      provider: this.email.name,
+      id: draft.id,
+      webUrl: draft.webUrl,
     };
   }
 

@@ -503,6 +503,7 @@ async function insertDraftInMainWorld(replyText: string, ccEmail: string) {
 type RuntimeMessage =
   | { type: "ANALYZE_TICKET"; payload: unknown }
   | { type: "EXECUTE_ACTION"; payload: unknown }
+  | { type: "CREATE_EMAIL_DRAFT"; payload: unknown }
   | { type: "SYNC_EMAIL_TODOS" }
   | { type: "SYNC_DAILY_RECORD" }
   | { type: "GET_TODAY_METRICS" }
@@ -526,6 +527,8 @@ chrome.runtime.onMessage.addListener(
           return callBackend("/api/tickets/analyze", "POST", message.payload);
         case "EXECUTE_ACTION":
           return callBackend("/api/tickets/execute", "POST", message.payload);
+        case "CREATE_EMAIL_DRAFT":
+          return callBackend("/api/emails/draft", "POST", message.payload);
         case "SYNC_EMAIL_TODOS":
           return callBackend("/api/emails/sync-todos", "POST", {});
         case "SYNC_DAILY_RECORD":

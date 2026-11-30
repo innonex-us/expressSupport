@@ -19,9 +19,15 @@ export function normalizeRecipients(value?: string | string[]): string[] {
   return list.map((item) => item.trim()).filter(Boolean);
 }
 
+export interface EmailDraftResult {
+  id: string;
+  webUrl: string | null;
+}
+
 export interface EmailProvider {
   readonly name: "gmail" | "outlook";
   isConfigured(): boolean;
   listUnreadMessages(maxResults?: number): Promise<InboundEmail[]>;
   sendEmail(input: OutboundEmailInput): Promise<void>;
+  createDraft(input: OutboundEmailInput): Promise<EmailDraftResult>;
 }

@@ -131,6 +131,24 @@ export const TicketIssueDetailsSchema = z.object({
 });
 export type TicketIssueDetails = z.infer<typeof TicketIssueDetailsSchema>;
 
+export const EmailTodoItemSchema = z.object({
+  task: z.string(),
+  priority: PrioritySchema,
+  dueDate: z.string().nullable(),
+  reference: z.string(),
+  notes: z.string(),
+});
+export type EmailTodoItem = z.infer<typeof EmailTodoItemSchema>;
+
+export const DraftEmailSchema = z.object({
+  to: z.string().nullable().default(null),
+  cc: z.string().nullable().default(null),
+  subject: z.string(),
+  body: z.string(),
+  audience: z.enum(["warehouse", "customer", "internal"]).default("customer"),
+});
+export type DraftEmail = z.infer<typeof DraftEmailSchema>;
+
 export const TicketAnalysisResultSchema = z.object({
   ticketId: z.string(),
   decision: TicketDecisionSchema,
@@ -141,10 +159,23 @@ export const TicketAnalysisResultSchema = z.object({
   summary: z.string(),
   suggestedReply: z.string(),
   issue: TicketIssueDetailsSchema.nullable(),
+  todos: z.array(EmailTodoItemSchema).optional().default([]),
+  notionTodoUrls: z.array(z.string()).optional().default([]),
+  draftEmail: DraftEmailSchema.nullable().optional().default(null),
+  emailDraftId: z.string().nullable().optional().default(null),
+  emailDraftUrl: z.string().nullable().optional().default(null),
   notionTrackerUrl: z.string().nullable().optional(),
   notionAnalysisUrl: z.string().nullable().optional(),
 });
 export type TicketAnalysisResult = z.infer<typeof TicketAnalysisResultSchema>;
+
+export const CreateEmailDraftSchema = z.object({
+  to: z.string().min(1),
+  cc: z.string().optional(),
+  subject: z.string().min(1),
+  text: z.string().min(1),
+});
+export type CreateEmailDraftInput = z.infer<typeof CreateEmailDraftSchema>;
 
 export const ExecuteTicketActionSchema = z.object({
   ticketId: z.string().min(1),
@@ -166,15 +197,6 @@ export const ExecuteTicketActionResponseSchema = z.object({
 export type ExecuteTicketActionResponse = z.infer<
   typeof ExecuteTicketActionResponseSchema
 >;
-
-export const EmailTodoItemSchema = z.object({
-  task: z.string(),
-  priority: PrioritySchema,
-  dueDate: z.string().nullable(),
-  reference: z.string(),
-  notes: z.string(),
-});
-export type EmailTodoItem = z.infer<typeof EmailTodoItemSchema>;
 
 export const DailyMetricsSchema = z.object({
   date: z.string(),

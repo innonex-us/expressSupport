@@ -1,6 +1,7 @@
 import OpenAI from "openai";
 import { z } from "zod";
 import {
+  DraftEmailSchema,
   EmailTodoItemSchema,
   IssueCategorySchema,
   PrioritySchema,
@@ -31,6 +32,8 @@ const TicketTriageOutputSchema = z.object({
     })
     .nullable()
     .default(null),
+  todos: z.array(EmailTodoItemSchema).max(5).optional().default([]),
+  draftEmail: DraftEmailSchema.nullable().optional().default(null),
 });
 
 const EmailTodosOutputSchema = z.object({
@@ -158,7 +161,7 @@ export class NvidiaAiService {
     const requestPayload = {
       model,
       temperature: 0.1,
-      max_tokens: 1600,
+      max_tokens: 2000,
       chat_template_kwargs: { enable_thinking: false },
       messages: [
         {
@@ -242,11 +245,23 @@ Decision rules:
      - priority: "High" (damaged, wrong/missing item, lost/stuck delivery, urgent/angry customer), "Medium" (packaging complaint or minor delay), or "Low"
 3. "needs_review": Use when the order cannot be located, the request is ambiguous, or involves complex refunds/chargebacks/fraud requiring human judgment. Still provide a helpful draft reply asking for clarification if needed.
 4. IMAGES: If images are attached from the customer/ticket, inspect every image carefully (check for damage, defects, wrong item/color/size, packaging condition, shipping labels, or jacket & inside tag/label verification photos) and explicitly reflect what you see in "summary", "issue.reason", and "suggestedReply".
-5. REPLY FORMATTING (MANDATORY FOR ALL REPLIES):
-   - Format "suggestedReply" with clean line breaks and blank lines (\\n\\n) between the greeting, each short body paragraph, and the closing — never return a single wall of text.
-   - ALWAYS end every "suggestedReply" on new lines with:
+5. REPLY & EMAIL LENGTH + FORMATTING (MANDATORY):
+   - Keep BOTH "suggestedReply" and "draftEmail.body" SHORT, ACCURATE, and TARGETED — maximum 2–4 concise sentences (roughly 40–90 words for the body). Never ramble, never repeat the customer's full story, and omit filler phrases.
+   - Include ONLY exact verified facts (order #, tracking #, carrier status, policy step, or exact next action).
+   - Use clean blank lines (\\n\\n) between the greeting, 1–2 short paragraphs, and the closing — never a single wall of text.
+   - ALWAYS end every "suggestedReply" and "draftEmail.body" on new lines with:
 Best regards,
 ${env.BRAND_NAME} Customer Support
+6. ACTIONABLE TODO LIST ("todos"):
+   - Create a targeted todo list (1–4 short, imperative action items) based on your triage verdict, Shopify order, CLWCA-Ecom stock, and delivery status:
+     - For "knock_warehouse": e.g. follow up with warehouse on the order/SKU/tracking, verify CLWCA-Ecom replacement stock (or flag refund if out of stock), and follow up with the customer once warehouse replies.
+     - For "needs_review": e.g. verify order/refund/claim eligibility and send final confirmation to customer.
+     - For "resolve": include a todo ONLY if a real follow-up is needed (e.g. monitor return tracking); otherwise return [].
+   - Set "reference" to "Ticket #<ticketId> / Order <orderNumber>" (or "Ticket #<ticketId>") and keep "notes" to 1 concise factual line.
+7. TARGETED DRAFT EMAIL ("draftEmail"):
+   - Always create a short, accurate, ready-to-send "draftEmail":
+     - If decision is "knock_warehouse": set "audience": "warehouse", "to": null, "cc": null, a crisp subject like "[<Priority>] Order <orderNumber> / Ticket #<ticketId> — <short issue>", and a short targeted body (3–5 concise lines: Order #, SKU/item, CLWCA-Ecom stock, latest delivery status, and exact action requested from warehouse).
+     - If decision is "resolve" or "needs_review": set "audience": "customer", "to": customer email (or null if unknown), "cc": null, a crisp subject like "Re: Order <orderNumber> — <topic>", and a short, accurate, targeted body (2–4 sentences max).
 
 Return ONLY JSON matching:
 {
@@ -254,7 +269,23 @@ Return ONLY JSON matching:
   "confidence": number (0..1),
   "summary": string (1-2 sentences),
   "suggestedReply": string,
-  "issue": { "category": ..., "reason": ..., "priority": "High"|"Medium"|"Low" } | null
+  "issue": { "category": ..., "reason": ..., "priority": "High"|"Medium"|"Low" } | null,
+  "todos": [
+    {
+      "task": string (short imperative action),
+      "priority": "High" | "Medium" | "Low",
+      "dueDate": string | null (YYYY-MM-DD if implied, else null),
+      "reference": string,
+      "notes": string (1 short factual line)
+    }
+  ],
+  "draftEmail": {
+    "audience": "warehouse" | "customer" | "internal",
+    "to": string | null,
+    "cc": string | null,
+    "subject": string,
+    "body": string
+  } | null
 }`;
 
     const result = await this.chatJson(
@@ -274,9 +305,17 @@ Return ONLY JSON matching:
       ticket.images ?? [],
     );
 
+    const formattedDraftEmail = result.draftEmail
+      ? {
+          ...result.draftEmail,
+          body: formatReplyWithBestRegards(result.draftEmail.body),
+        }
+      : null;
+
     return {
       ...result,
       suggestedReply: formatReplyWithBestRegards(result.suggestedReply),
+      draftEmail: formattedDraftEmail,
     };
   }
 

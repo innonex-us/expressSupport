@@ -2,6 +2,7 @@ import { google } from "googleapis";
 import { env } from "../../config/env.js";
 import {
   normalizeRecipients,
+  type EmailDraftResult,
   type EmailProvider,
   type InboundEmail,
   type OutboundEmailInput,
@@ -112,8 +113,7 @@ export class GmailProvider implements EmailProvider {
     return results;
   }
 
-  async sendEmail(input: OutboundEmailInput): Promise<void> {
-    const gmail = this.getGmailClient();
+  private encodeRawMessage(input: OutboundEmailInput): string {
     const fromHeader = env.EMAIL_FROM || env.GMAIL_USER_EMAIL || "me";
     const toList = normalizeRecipients(input.to);
     const ccList = normalizeRecipients(input.cc);
@@ -130,15 +130,36 @@ export class GmailProvider implements EmailProvider {
       "",
       input.text,
     ];
-    const encoded = Buffer.from(rawLines.join("\r\n"), "utf8")
+    return Buffer.from(rawLines.join("\r\n"), "utf8")
       .toString("base64")
       .replace(/\+/g, "-")
       .replace(/\//g, "_")
       .replace(/=+$/, "");
+  }
 
+  async sendEmail(input: OutboundEmailInput): Promise<void> {
+    const gmail = this.getGmailClient();
+    const encoded = this.encodeRawMessage(input);
     await gmail.users.messages.send({
       userId: "me",
       requestBody: { raw: encoded },
     });
+  }
+
+  async createDraft(input: OutboundEmailInput): Promise<EmailDraftResult> {
+    const gmail = this.getGmailClient();
+    const encoded = this.encodeRawMessage(input);
+    const res = await gmail.users.drafts.create({
+      userId: "me",
+      requestBody: {
+        message: { raw: encoded },
+      },
+    });
+    const draftId = res.data.id ?? "";
+    const messageId = res.data.message?.id ?? "";
+    const webUrl = messageId
+      ? `https://mail.google.com/mail/u/0/#drafts?compose=${encodeURIComponent(messageId)}`
+      : "https://mail.google.com/mail/u/0/#drafts";
+    return { id: draftId, webUrl };
   }
 }

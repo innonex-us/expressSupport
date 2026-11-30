@@ -1,6 +1,7 @@
 import { env } from "../../config/env.js";
 import {
   normalizeRecipients,
+  type EmailDraftResult,
   type EmailProvider,
   type InboundEmail,
   type OutboundEmailInput,
@@ -123,5 +124,44 @@ export class OutlookProvider implements EmailProvider {
     if (!res.ok) {
       throw new Error(`Outlook Graph sendMail error (${res.status}): ${await res.text()}`);
     }
+  }
+
+  async createDraft(input: OutboundEmailInput): Promise<EmailDraftResult> {
+    const token = await this.getAccessToken();
+    const toList = normalizeRecipients(input.to);
+    const ccList = normalizeRecipients(input.cc);
+    if (toList.length === 0) {
+      throw new Error("At least one recipient is required in 'to'.");
+    }
+
+    const res = await fetch("https://graph.microsoft.com/v1.0/me/messages", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        subject: input.subject,
+        body: { contentType: "Text", content: input.text },
+        toRecipients: toList.map((address) => ({ emailAddress: { address } })),
+        ...(ccList.length > 0
+          ? {
+              ccRecipients: ccList.map((address) => ({
+                emailAddress: { address },
+              })),
+            }
+          : {}),
+      }),
+    });
+
+    if (!res.ok) {
+      throw new Error(`Outlook Graph createDraft error (${res.status}): ${await res.text()}`);
+    }
+
+    const data = (await res.json()) as { id?: string; webLink?: string };
+    return {
+      id: data.id ?? "",
+      webUrl: data.webLink ?? null,
+    };
   }
 }
