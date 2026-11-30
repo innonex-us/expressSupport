@@ -504,6 +504,7 @@ type RuntimeMessage =
   | { type: "GET_ACTIVE_TICKET" }
   | { type: "INSERT_DRAFT_ACTIVE_TAB"; replyText: string; ccEmail?: string }
   | { type: "CAPTURE_ZENDESK_DOM" }
+  | { type: "FETCH_IMAGE_DATA_URL"; url: string }
   | { type: "OPEN_SIDE_PANEL" }
   | { type: "TICKET_URL_CHANGED"; ticketId: string | null };
 
@@ -539,6 +540,21 @@ chrome.runtime.onMessage.addListener(
             type: "CAPTURE_DOM_SNAPSHOT",
           });
           return callBackend("/api/debug/zendesk-dom", "POST", snapshot);
+        }
+        case "FETCH_IMAGE_DATA_URL": {
+          const res = await fetch(message.url, { credentials: "include" });
+          if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+          const buf = await res.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          let binary = "";
+          const chunkSize = 0x8000;
+          for (let i = 0; i < bytes.length; i += chunkSize) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+          }
+          const mime = res.headers.get("content-type") || "image/jpeg";
+          return { dataUrl: `data:${mime};base64,${btoa(binary)}` };
         }
         case "OPEN_SIDE_PANEL":
           if (sender.tab?.windowId !== undefined) {

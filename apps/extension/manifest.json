@@ -6,6 +6,9 @@
   "permissions": ["sidePanel", "storage", "activeTab", "tabs", "scripting"],
   "host_permissions": [
     "https://*.zendesk.com/*",
+    "https://*.zdusercontent.com/*",
+    "https://*.zendesk-attachments.com/*",
+    "https://*.amazonaws.com/*",
     "http://127.0.0.1:4000/*",
     "http://localhost:4000/*"
   ],

@@ -174,12 +174,24 @@ function extractMessages(root: HTMLElement): ZendeskMessage[] {
   ];
 }
 
+function isAttachmentThumbnailEl(el: Element): boolean {
+  return Boolean(
+    el.closest(
+      '[class*="attachment-thumbnail"], [data-test-id*="attachment-thumbnail"], [data-test-id*="attachment"]',
+    ) ||
+      (typeof (el as HTMLElement).className === "string" &&
+        /attachment-thumbnail/i.test((el as HTMLElement).className)),
+  );
+}
+
 function isLikelyTicketImage(img: HTMLImageElement): boolean {
   if (!isVisible(img)) return false;
   const src = (img.currentSrc || img.src || "").toLowerCase();
   if (!src || src.startsWith("data:image/svg") || src.endsWith(".svg")) return false;
   if (/avatar|gravatar|emoji|twemoji|zdstatic\.com\/.*\/icons?/i.test(src)) return false;
   if (img.closest('[data-test-id*="avatar"], .avatar, [class*="Avatar"]')) return false;
+
+  if (isAttachmentThumbnailEl(img)) return true;
 
   const rect = img.getBoundingClientRect();
   if (rect.width < 48 || rect.height < 48) return false;
@@ -206,24 +218,135 @@ async function blobToScaledDataUrl(blob: Blob): Promise<string | null> {
   }
 }
 
-async function imageSrcToDataUrl(src: string): Promise<string | null> {
-  if (src.startsWith("data:image/")) {
-    return src.length <= 800_000 ? src : null;
-  }
+async function fetchViaBackground(url: string): Promise<string | null> {
   try {
-    const res = await fetch(src, { credentials: "include" });
-    if (!res.ok) return null;
-    const blob = await res.blob();
-    if (!blob.type.startsWith("image/")) return null;
+    if (!chrome.runtime?.id) return null;
+    const res = await new Promise<{ ok?: boolean; data?: { dataUrl?: string } }>(
+      (resolve) => {
+        chrome.runtime.sendMessage(
+          { type: "FETCH_IMAGE_DATA_URL", url },
+          (response) => {
+            if (chrome.runtime.lastError) {
+              resolve({});
+              return;
+            }
+            resolve(response || {});
+          },
+        );
+      },
+    );
+    const rawDataUrl = res?.data?.dataUrl;
+    if (!rawDataUrl) return null;
+    const blob = await fetch(rawDataUrl).then((r) => r.blob());
     return blobToScaledDataUrl(blob);
   } catch {
     return null;
   }
 }
 
-async function extractTicketImages(root: HTMLElement): Promise<string[]> {
-  const candidateUrls = new Set<string>();
+async function imageSrcToDataUrl(src: string): Promise<string | null> {
+  if (src.startsWith("data:image/")) {
+    return src.length <= 800_000 ? src : null;
+  }
+  try {
+    const res = await fetch(src, { credentials: "include" });
+    if (res.ok) {
+      const blob = await res.blob();
+      const scaled = await blobToScaledDataUrl(blob);
+      if (scaled) return scaled;
+    }
+  } catch {
+    // CORS or cross-origin redirect; fall back to extension service worker fetch
+  }
+  return fetchViaBackground(src);
+}
 
+function extractCssBackgroundImageUrl(el: HTMLElement): string | null {
+  const bg = window.getComputedStyle(el).backgroundImage;
+  if (!bg || bg === "none") return null;
+  const match = bg.match(/url\(["']?([^"')]+)["']?\)/i);
+  return match ? match[1] : null;
+}
+
+function drawImageElToDataUrl(img: HTMLImageElement): string | null {
+  try {
+    if (!img.complete || img.naturalWidth === 0 || img.naturalHeight === 0) {
+      return null;
+    }
+    const maxDim = 1024;
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+    const width = Math.max(1, Math.round(img.naturalWidth * scale));
+    const height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, width, height);
+    return canvas.toDataURL("image/jpeg", 0.82);
+  } catch {
+    return null;
+  }
+}
+
+async function extractTicketImages(root: HTMLElement): Promise<string[]> {
+  const results: string[] = [];
+  const seenUrls = new Set<string>();
+
+  const pushUnique = (dataUrl: string | null): boolean => {
+    if (!dataUrl || results.includes(dataUrl)) return false;
+    results.push(dataUrl);
+    return true;
+  };
+
+  // 1) Process each Zendesk attachment card once (prefer full-res href, fall back to thumb img)
+  const attachmentCards = Array.from(
+    root.querySelectorAll<HTMLElement>('[data-test-id="attachment-thumbnail"]'),
+  ).filter(isVisible);
+
+  for (const card of attachmentCards) {
+    if (results.length >= 4) break;
+    const labelText = (
+      card.querySelector<HTMLElement>('[data-test-id="attachment-thumbnail-label"]')
+        ?.innerText ||
+      card.getAttribute("aria-label") ||
+      ""
+    ).toLowerCase();
+    const img = card.querySelector<HTMLImageElement>(
+      '[data-test-id="attachment-thumbnail-image-thumbnail"], img',
+    );
+    const linkHref =
+      card instanceof HTMLAnchorElement
+        ? card.href
+        : card.closest<HTMLAnchorElement>("a[href]")?.href ||
+          card.querySelector<HTMLAnchorElement>("a[href]")?.href ||
+          "";
+
+    const looksLikeImage =
+      Boolean(img) ||
+      /\b(png|jpe?g|webp|gif|bmp)\b/i.test(labelText) ||
+      /\.(png|jpe?g|webp|gif)(\?|$)/i.test(linkHref);
+    if (!looksLikeImage) continue;
+
+    let loaded = false;
+    if (linkHref && !seenUrls.has(linkHref)) {
+      seenUrls.add(linkHref);
+      loaded = pushUnique(await imageSrcToDataUrl(linkHref));
+    }
+
+    if (!loaded && img) {
+      const thumbSrc = img.currentSrc || img.src;
+      if (thumbSrc && !seenUrls.has(thumbSrc)) {
+        seenUrls.add(thumbSrc);
+        loaded = pushUnique(await imageSrcToDataUrl(thumbSrc));
+      }
+      if (!loaded) {
+        pushUnique(drawImageElToDataUrl(img));
+      }
+    }
+  }
+
+  // 2) Scan standalone attachment thumbnails & inline images inside visible conversation comments
   const commentScope = Array.from(
     root.querySelectorAll<HTMLElement>(
       '[data-test-id="omni-log-comment-item"], [data-test-id="omni-log-item"], [data-test-id="ticket-audit-comment"], [data-test-id="conversation-message"], .zd-comment, .comment',
@@ -233,32 +356,35 @@ async function extractTicketImages(root: HTMLElement): Promise<string[]> {
   const searchRoots = commentScope.length > 0 ? commentScope : [root];
 
   for (const container of searchRoots) {
+    if (results.length >= 4) break;
     for (const img of Array.from(container.querySelectorAll<HTMLImageElement>("img"))) {
+      if (results.length >= 4) break;
+      if (img.closest('[data-test-id="attachment-thumbnail"]')) continue;
       if (!isLikelyTicketImage(img)) continue;
       const src = img.currentSrc || img.src;
-      if (src) candidateUrls.add(src);
+      if (!src || seenUrls.has(src)) continue;
+      seenUrls.add(src);
+      if (!pushUnique(await imageSrcToDataUrl(src))) {
+        pushUnique(drawImageElToDataUrl(img));
+      }
     }
 
     for (const link of Array.from(container.querySelectorAll<HTMLAnchorElement>("a[href]"))) {
+      if (results.length >= 4) break;
+      if (link.matches('[data-test-id="attachment-thumbnail"]')) continue;
       if (!isVisible(link)) continue;
       const href = link.href || "";
       if (
-        /\/attachments\/token\//i.test(href) ||
-        /\.(png|jpe?g|webp|gif)(\?|$)/i.test(href)
+        !seenUrls.has(href) &&
+        (/\/attachments\/token\//i.test(href) ||
+          /\.(png|jpe?g|webp|gif)(\?|$)/i.test(href))
       ) {
-        candidateUrls.add(href);
+        seenUrls.add(href);
+        pushUnique(await imageSrcToDataUrl(href));
       }
     }
   }
 
-  const results: string[] = [];
-  for (const url of Array.from(candidateUrls).slice(0, 6)) {
-    const dataUrl = await imageSrcToDataUrl(url);
-    if (dataUrl) {
-      results.push(dataUrl);
-      if (results.length >= 4) break;
-    }
-  }
   return results;
 }
 
