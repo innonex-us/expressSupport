@@ -91,9 +91,23 @@ function mountSidebarLauncher() {
     </button>
   `;
 
+function safeRuntimeSend(message: unknown): boolean {
+  try {
+    if (!chrome.runtime?.id) return false;
+    const maybePromise = chrome.runtime.sendMessage(message) as
+      | Promise<unknown>
+      | undefined;
+    if (maybePromise && typeof maybePromise.catch === "function") {
+      maybePromise.catch(() => undefined);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
   shadow.getElementById("open-sidebar-btn")?.addEventListener("click", () => {
-    if (!chrome.runtime?.id) return;
-    chrome.runtime.sendMessage({ type: "OPEN_SIDE_PANEL" }).catch(() => undefined);
+    safeRuntimeSend({ type: "OPEN_SIDE_PANEL" });
   });
 
   document.body.appendChild(host);
@@ -101,7 +115,12 @@ function mountSidebarLauncher() {
   let lastTicketId = getTicketIdFromUrl();
   let timer: number | undefined;
   const syncVisibility = () => {
-    if (!chrome.runtime?.id) {
+    try {
+      if (!chrome.runtime?.id) {
+        if (timer !== undefined) window.clearInterval(timer);
+        return;
+      }
+    } catch {
       if (timer !== undefined) window.clearInterval(timer);
       return;
     }
@@ -109,9 +128,9 @@ function mountSidebarLauncher() {
     host.style.display = ticketId ? "block" : "none";
     if (ticketId !== lastTicketId) {
       lastTicketId = ticketId;
-      chrome.runtime
-        .sendMessage({ type: "TICKET_URL_CHANGED", ticketId })
-        .catch(() => undefined);
+      if (!safeRuntimeSend({ type: "TICKET_URL_CHANGED", ticketId })) {
+        if (timer !== undefined) window.clearInterval(timer);
+      }
     }
   };
 
