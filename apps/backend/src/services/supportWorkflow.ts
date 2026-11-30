@@ -10,7 +10,11 @@ import { env } from "../config/env.js";
 import { SupportStore } from "../db/sqlite.js";
 import { NvidiaAiService } from "./ai.js";
 import { createEmailProvider, type EmailProvider } from "./email/index.js";
-import { NotionService } from "./notion.js";
+import {
+  NotionService,
+  type FollowupOption,
+  type TrackerStatusOption,
+} from "./notion.js";
 import { ShopifyService } from "./shopify.js";
 
 export class SupportWorkflowService {
@@ -87,6 +91,7 @@ export class SupportWorkflowService {
 
     const resolvedOrderNumber = order?.name ?? hints.orderNumber;
     const resolvedEmail = order?.email ?? hints.customerEmail;
+    const issueCategory = triage.issue?.category ?? null;
 
     this.store.recordTicketAnalysis({
       ticketId: payload.ticketId,
@@ -94,7 +99,88 @@ export class SupportWorkflowService {
       customerEmail: resolvedEmail,
       decision: triage.decision,
       summary: triage.summary,
+      issueCategory,
     });
+
+    const orderValue = order?.totalPrice ? Number(order.totalPrice) || 0 : 0;
+    const affectedProducts = this.store.recordTicketProducts({
+      ticketId: payload.ticketId,
+      products: (order?.lineItems ?? []).map((item) => ({
+        title: item.title,
+        sku: item.sku,
+      })),
+      orderValue,
+      issueCategory,
+    });
+
+    let notionTrackerUrl: string | null = null;
+    if (this.notion.isConfigured()) {
+      const tNotion = Date.now();
+      emit({
+        step: "sync_notion",
+        status: "running",
+        detail: "Saving ticket to Followup Tracker & updating Product Analytics...",
+      });
+
+      const existing = this.store.getTicketNotionState(payload.ticketId);
+      const followup: FollowupOption =
+        triage.decision === "knock_warehouse"
+          ? "Needs Warehouse"
+          : triage.decision === "needs_review"
+            ? "Follow Up Today"
+            : "None";
+      const status: TrackerStatusOption =
+        triage.decision === "knock_warehouse"
+          ? "Warehouse Knocked"
+          : triage.decision === "needs_review"
+            ? "In Review"
+            : "New";
+
+      const displayName =
+        order?.customerName ||
+        payload.customerName ||
+        resolvedEmail ||
+        `Ticket #${payload.ticketId}`;
+      const primaryProduct = order?.lineItems?.[0]?.title ?? "General / Unknown";
+      const allSkus = (order?.lineItems ?? [])
+        .map((i) => i.sku)
+        .filter(Boolean)
+        .join(", ");
+
+      const saved = await this.notion.upsertCustomerFollowup({
+        existingPageId: existing.notionPageId,
+        name: displayName,
+        followup,
+        ticketId: payload.ticketId,
+        orderNumber: resolvedOrderNumber,
+        customerEmail: resolvedEmail,
+        issue: triage.issue ?? {
+          category: "Other",
+          reason: triage.summary,
+          priority: "Low",
+        },
+        status,
+        productName: primaryProduct,
+        sku: allSkus || null,
+        orderValue: order ? orderValue : null,
+      });
+      this.store.saveTicketNotionPage(payload.ticketId, saved.id, saved.url);
+      notionTrackerUrl = saved.url;
+
+      for (const prodRow of affectedProducts) {
+        const savedProd = await this.notion.upsertProductAnalytics(prodRow);
+        if (!prodRow.notionPageId) {
+          this.store.saveProductNotionPageId(prodRow.productName, savedProd.id);
+        }
+      }
+
+      emit({
+        step: "sync_notion",
+        status: "done",
+        detail: `Saved tracker row & ${affectedProducts.length} product(s) to Notion`,
+        elapsedMs: Date.now() - tNotion,
+      });
+    }
 
     emit({
       step: "complete",
@@ -112,6 +198,7 @@ export class SupportWorkflowService {
       summary: triage.summary,
       suggestedReply: triage.suggestedReply,
       issue: triage.issue,
+      notionTrackerUrl,
     };
   }
 
@@ -120,47 +207,89 @@ export class SupportWorkflowService {
   ): Promise<ExecuteTicketActionResponse> {
     let notionIssueUrl: string | null = null;
     let warehouseEmailSent = false;
+    const existing = this.store.getTicketNotionState(payload.ticketId);
 
     if (payload.action === "mark_resolved") {
+      if (this.notion.isConfigured() && existing.notionPageId) {
+        const updated = await this.notion.upsertCustomerFollowup({
+          existingPageId: existing.notionPageId,
+          name: payload.customerEmail || `Ticket #${payload.ticketId}`,
+          followup: "Completed",
+          ticketId: payload.ticketId,
+          orderNumber: payload.orderNumber ?? null,
+          customerEmail: payload.customerEmail ?? null,
+          issue: payload.issue ?? {
+            category: "Other",
+            reason: payload.warehouseNotes || "Resolved by Customer Support",
+            priority: "Low",
+          },
+          status: "Resolved",
+          productName: null,
+          sku: null,
+          orderValue: null,
+        });
+        notionIssueUrl = updated.url;
+      }
+
       this.store.recordTicketExecution({
         ticketId: payload.ticketId,
         orderNumber: payload.orderNumber ?? null,
         customerEmail: payload.customerEmail ?? null,
         resolved: true,
+        notionIssueUrl,
       });
+
+      if (this.notion.isConfigured()) {
+        for (const prodRow of this.store.getAllProductAnalytics()) {
+          const savedProd = await this.notion.upsertProductAnalytics(prodRow);
+          if (!prodRow.notionPageId) {
+            this.store.saveProductNotionPageId(prodRow.productName, savedProd.id);
+          }
+        }
+      }
+
       return {
         ok: true,
-        notionIssueUrl: null,
+        notionIssueUrl,
         warehouseEmailSent: false,
-        message: `Ticket #${payload.ticketId} marked resolved in daily log.`,
+        message: notionIssueUrl
+          ? `Ticket #${payload.ticketId} marked Resolved in Notion & daily log.`
+          : `Ticket #${payload.ticketId} marked resolved in daily log.`,
       };
     }
 
     const issue = payload.issue ?? {
       category: "Other" as const,
-      reason: payload.warehouseNotes || payload.subject || "Customer reported an order issue",
+      reason:
+        payload.warehouseNotes ||
+        payload.subject ||
+        "Customer reported an order issue",
       priority: "Medium" as const,
     };
 
-    const status =
-      payload.action === "knock_warehouse" ? "Warehouse Knocked" : "New";
+    const isKnock = payload.action === "knock_warehouse";
+    const status: TrackerStatusOption = isKnock ? "Warehouse Knocked" : "New";
+    const followup: FollowupOption = isKnock ? "Needs Warehouse" : "Follow Up Today";
 
     if (this.notion.isConfigured()) {
-      const created = await this.notion.createOrderIssue({
+      const saved = await this.notion.upsertCustomerFollowup({
+        existingPageId: existing.notionPageId,
+        name: payload.customerEmail || `Ticket #${payload.ticketId}`,
+        followup,
         ticketId: payload.ticketId,
         orderNumber: payload.orderNumber ?? null,
         customerEmail: payload.customerEmail ?? null,
         issue,
         status,
+        productName: null,
+        sku: null,
+        orderValue: null,
       });
-      notionIssueUrl = created.url;
+      this.store.saveTicketNotionPage(payload.ticketId, saved.id, saved.url);
+      notionIssueUrl = saved.url;
     }
 
-    if (
-      payload.action === "knock_warehouse" &&
-      env.WAREHOUSE_EMAIL.length > 0 &&
-      this.email.isConfigured()
-    ) {
+    if (isKnock && env.WAREHOUSE_EMAIL.length > 0 && this.email.isConfigured()) {
       const orderRef = payload.orderNumber ?? "Unknown Order";
       await this.email.sendEmail({
         to: env.WAREHOUSE_EMAIL,
@@ -177,7 +306,7 @@ export class SupportWorkflowService {
           `- Priority: ${issue.priority}`,
           `- Reason: ${issue.reason}`,
           payload.warehouseNotes ? `- Agent Notes: ${payload.warehouseNotes}` : "",
-          notionIssueUrl ? `- Notion Issue: ${notionIssueUrl}` : "",
+          notionIssueUrl ? `- Notion Tracker: ${notionIssueUrl}` : "",
           ``,
           `Please reply with an update so we can inform the customer.`,
         ]
@@ -191,17 +320,27 @@ export class SupportWorkflowService {
       ticketId: payload.ticketId,
       orderNumber: payload.orderNumber ?? null,
       customerEmail: payload.customerEmail ?? null,
-      warehouseKnocked: payload.action === "knock_warehouse",
+      warehouseKnocked: isKnock,
       issueLogged: Boolean(notionIssueUrl),
       notionIssueUrl,
+      issueCategory: issue.category,
     });
 
+    if (this.notion.isConfigured()) {
+      for (const prodRow of this.store.getAllProductAnalytics()) {
+        const savedProd = await this.notion.upsertProductAnalytics(prodRow);
+        if (!prodRow.notionPageId) {
+          this.store.saveProductNotionPageId(prodRow.productName, savedProd.id);
+        }
+      }
+    }
+
     const parts: string[] = [];
-    if (notionIssueUrl) parts.push("Logged issue in Notion");
+    if (notionIssueUrl) parts.push("Updated Notion Followup Tracker");
     if (warehouseEmailSent) {
       parts.push(`Emailed warehouse via ${this.email.name}`);
-    } else if (payload.action === "knock_warehouse") {
-      parts.push("Warehouse email skipped (check WAREHOUSE_EMAIL / email credentials)");
+    } else if (isKnock) {
+      parts.push("Warehouse email skipped (finish GMAIL_REFRESH_TOKEN)");
     }
 
     return {
@@ -277,12 +416,15 @@ export class SupportWorkflowService {
     metrics: DailyMetrics;
     summary: string;
     notionRecordUrl: string | null;
+    notionReportUrl: string | null;
   }> {
     const metrics = this.store.getDailyMetrics(dateStr);
     const summaries = this.store.getDailyTicketSummaries(metrics.date);
     const summary = await this.ai.summarizeDay(metrics, summaries);
 
     let notionRecordUrl: string | null = null;
+    let notionReportUrl: string | null = null;
+
     if (this.notion.isConfigured()) {
       const existingId = this.store.getDailyNotionPageId(metrics.date);
       const saved = await this.notion.upsertDailyRecord(
@@ -292,8 +434,25 @@ export class SupportWorkflowService {
       );
       this.store.saveDailyNotionPageId(metrics.date, saved.id);
       notionRecordUrl = saved.url;
+
+      const products = this.store.getAllProductAnalytics();
+      for (const prodRow of products) {
+        const savedProd = await this.notion.upsertProductAnalytics(prodRow);
+        if (!prodRow.notionPageId) {
+          this.store.saveProductNotionPageId(prodRow.productName, savedProd.id);
+        }
+      }
+
+      const reportSubpage = await this.notion.createDailyProductReportSubpage({
+        metrics,
+        summary,
+        products,
+        categories: this.store.getIssueCategoryCounts(),
+      });
+      this.store.saveDailyReportSubpageId(metrics.date, reportSubpage.id);
+      notionReportUrl = reportSubpage.url;
     }
 
-    return { metrics, summary, notionRecordUrl };
+    return { metrics, summary, notionRecordUrl, notionReportUrl };
   }
 }

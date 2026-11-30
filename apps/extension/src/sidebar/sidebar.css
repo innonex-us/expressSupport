@@ -156,6 +156,50 @@ body {
   gap: 8px;
 }
 
+.card-header-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.card-header-toggle:hover .section-label,
+.card-header-toggle:hover .collapse-chevron {
+  color: var(--text);
+}
+
+.card-header-toggle:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+
+.card-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.collapse-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  transition: transform 0.15s ease, color 0.15s ease;
+}
+
+.card.is-collapsed .collapse-chevron {
+  transform: rotate(-90deg);
+}
+
 .section-label {
   display: inline-flex;
   align-items: center;

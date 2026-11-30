@@ -9,9 +9,14 @@ import type {
   TicketIssueDetails,
 } from "@express-supports/shared";
 import { env } from "../config/env.js";
+import type { ProductAnalyticsRow } from "../db/sqlite.js";
 
 function richText(content: string) {
   return [{ text: { content: content.slice(0, 1900) } }];
+}
+
+function sanitizeSelectOption(value: string): string {
+  return value.replace(/,/g, " ").replace(/\s+/g, " ").trim().slice(0, 95) || "General / Unknown";
 }
 
 function resolveNotionCli(): string | null {
@@ -69,6 +74,19 @@ async function runNotionCliApi(
   });
 }
 
+export type FollowupOption =
+  | "Needs Warehouse"
+  | "Follow Up Today"
+  | "Waiting Customer"
+  | "Completed"
+  | "None";
+
+export type TrackerStatusOption =
+  | "New"
+  | "Warehouse Knocked"
+  | "In Review"
+  | "Resolved";
+
 export class NotionService {
   private client: Client | null;
   private cliPath: string | null;
@@ -83,13 +101,15 @@ export class NotionService {
   }
 
   private async createPage(
-    databaseId: string,
+    parent: { database_id: string } | { page_id: string },
     properties: Record<string, unknown>,
+    children?: unknown[],
   ): Promise<{ id: string; url: string }> {
     if (this.client) {
       const page = await this.client.pages.create({
-        parent: { database_id: databaseId },
+        parent,
         properties: properties as Parameters<Client["pages"]["create"]>[0]["properties"],
+        ...(children ? { children: children as Parameters<Client["pages"]["create"]>[0]["children"] } : {}),
       });
       return {
         id: page.id,
@@ -102,8 +122,9 @@ export class NotionService {
 
     if (this.cliPath) {
       const page = await runNotionCliApi(this.cliPath, "POST", "/v1/pages", {
-        parent: { database_id: databaseId },
+        parent,
         properties,
+        ...(children ? { children } : {}),
       });
       return {
         id: page.id,
@@ -155,20 +176,23 @@ export class NotionService {
     );
   }
 
-  async createOrderIssue(input: {
+  async upsertCustomerFollowup(input: {
+    existingPageId: string | null;
+    name: string;
+    followup: FollowupOption;
     ticketId: string;
     orderNumber: string | null;
     customerEmail: string | null;
     issue: TicketIssueDetails;
-    status?: "New" | "Warehouse Knocked" | "Resolved";
+    status: TrackerStatusOption;
+    productName: string | null;
+    sku: string | null;
+    orderValue: number | null;
   }): Promise<{ id: string; url: string }> {
     const today = new Date().toISOString().slice(0, 10);
-    const title = `Ticket #${input.ticketId} — ${input.issue.category}${
-      input.orderNumber ? ` (${input.orderNumber})` : ""
-    }`;
-
-    return this.createPage(env.NOTION_ISSUES_DB_ID, {
-      Title: { title: richText(title) },
+    const properties: Record<string, unknown> = {
+      Name: { title: richText(input.name) },
+      Followup: { select: { name: input.followup } },
       "Ticket Number": { rich_text: richText(input.ticketId) },
       "Order Number": { rich_text: richText(input.orderNumber ?? "Unknown") },
       ...(input.customerEmail
@@ -177,24 +201,71 @@ export class NotionService {
       "Issue Category": { select: { name: input.issue.category } },
       Reason: { rich_text: richText(input.issue.reason) },
       Priority: { select: { name: input.issue.priority } },
-      Status: { status: { name: input.status ?? "Warehouse Knocked" } },
+      Status: { status: { name: input.status } },
+      Product: {
+        select: {
+          name: sanitizeSelectOption(input.productName || "General / Unknown"),
+        },
+      },
+      SKU: { rich_text: richText(input.sku ?? "") },
+      ...(input.orderValue !== null
+        ? { "Order Value": { number: input.orderValue } }
+        : {}),
       "Reported At": { date: { start: today } },
-    });
+    };
+
+    if (input.existingPageId) {
+      return this.updatePage(input.existingPageId, properties);
+    }
+
+    return this.createPage(
+      { database_id: env.NOTION_ISSUES_DB_ID },
+      properties,
+    );
+  }
+
+  async upsertProductAnalytics(
+    row: ProductAnalyticsRow,
+  ): Promise<{ id: string; url: string }> {
+    const properties: Record<string, unknown> = {
+      Product: { title: richText(row.productName) },
+      SKU: { rich_text: richText(row.sku) },
+      "Total Tickets": { number: row.totalTickets },
+      Resolved: { number: row.resolved },
+      "Warehouse Knocked": { number: row.warehouseKnocked },
+      "Packaging Issues": { number: row.packagingIssues },
+      "Delivery Issues": { number: row.deliveryIssues },
+      "Damaged / Wrong / Missing": { number: row.damagedWrongMissing },
+      "Affected Revenue": { number: row.affectedRevenue },
+      "Last Ticket Date": { date: { start: row.lastTicketDate } },
+    };
+
+    if (row.notionPageId) {
+      return this.updatePage(row.notionPageId, properties);
+    }
+
+    return this.createPage(
+      { database_id: env.NOTION_PRODUCT_ANALYTICS_DB_ID },
+      properties,
+    );
   }
 
   async createTodo(
     todo: EmailTodoItem,
     source: "Email" | "Zendesk" | "Manual" = "Email",
   ): Promise<{ id: string; url: string }> {
-    return this.createPage(env.NOTION_TODOS_DB_ID, {
-      Task: { title: richText(todo.task) },
-      Source: { select: { name: source } },
-      Priority: { select: { name: todo.priority } },
-      Status: { status: { name: "To Do" } },
-      ...(todo.dueDate ? { "Due Date": { date: { start: todo.dueDate } } } : {}),
-      Reference: { rich_text: richText(todo.reference) },
-      Notes: { rich_text: richText(todo.notes) },
-    });
+    return this.createPage(
+      { database_id: env.NOTION_TODOS_DB_ID },
+      {
+        Task: { title: richText(todo.task) },
+        Source: { select: { name: source } },
+        Priority: { select: { name: todo.priority } },
+        Status: { status: { name: "To Do" } },
+        ...(todo.dueDate ? { "Due Date": { date: { start: todo.dueDate } } } : {}),
+        Reference: { rich_text: richText(todo.reference) },
+        Notes: { rich_text: richText(todo.notes) },
+      },
+    );
   }
 
   async upsertDailyRecord(
@@ -218,6 +289,144 @@ export class NotionService {
       return this.updatePage(existingPageId, properties);
     }
 
-    return this.createPage(env.NOTION_DAILY_RECORDS_DB_ID, properties);
+    return this.createPage(
+      { database_id: env.NOTION_DAILY_RECORDS_DB_ID },
+      properties,
+    );
+  }
+
+  async createDailyProductReportSubpage(input: {
+    metrics: DailyMetrics;
+    summary: string;
+    products: ProductAnalyticsRow[];
+    categories: Array<{ category: string; count: number }>;
+  }): Promise<{ id: string; url: string }> {
+    const { metrics, summary, products, categories } = input;
+    const totalRev = products
+      .reduce((acc, p) => acc + p.affectedRevenue, 0)
+      .toFixed(2);
+
+    const topProducts = products.slice(0, 12);
+    const barLabels = topProducts.map((p) =>
+      `"${p.productName.replace(/"/g, "'").slice(0, 22)}"`,
+    );
+    const barValues = topProducts.map((p) => p.totalTickets);
+
+    const productChartMermaid =
+      topProducts.length > 0
+        ? [
+            "xychart-beta",
+            `    title "Support Tickets by Product (${metrics.date})"`,
+            `    x-axis [${barLabels.join(", ")}]`,
+            `    y-axis "Tickets" 0 --> ${Math.max(...barValues, 2) + 1}`,
+            `    bar [${barValues.join(", ")}]`,
+          ].join("\n")
+        : "flowchart LR\n    A[No product tickets yet]";
+
+    const categoryPieMermaid =
+      categories.length > 0
+        ? [
+            "pie showData",
+            `    title "Issue Categories (${metrics.date})"`,
+            ...categories.map(
+              (c) => `    "${c.category.replace(/"/g, "'")}" : ${c.count}`,
+            ),
+          ].join("\n")
+        : 'pie showData\n    title "Issue Categories"\n    "None" : 1';
+
+    const tableRows = [
+      [
+        "Product",
+        "SKU",
+        "Tickets",
+        "Resolved",
+        "Warehouse",
+        "Packaging",
+        "Delivery",
+        "Dmg/Wrong/Miss",
+        "Revenue ($)",
+      ],
+      ...(products.length > 0
+        ? products.slice(0, 40).map((p) => [
+            p.productName,
+            p.sku || "-",
+            String(p.totalTickets),
+            String(p.resolved),
+            String(p.warehouseKnocked),
+            String(p.packagingIssues),
+            String(p.deliveryIssues),
+            String(p.damagedWrongMissing),
+            `$${p.affectedRevenue.toFixed(2)}`,
+          ])
+        : [["No products logged yet", "-", "0", "0", "0", "0", "0", "0", "$0.00"]]),
+    ].map((cols) => ({
+      type: "table_row",
+      table_row: {
+        cells: cols.map((cell) => richText(cell)),
+      },
+    }));
+
+    const children: unknown[] = [
+      {
+        type: "callout",
+        callout: {
+          color: "blue_background",
+          rich_text: richText(
+            `Tickets: ${metrics.ticketsAnalyzed} | Resolved: ${metrics.autoDraftedResolved} | Warehouse Knocked: ${metrics.warehouseKnocked} | Emails Scanned: ${metrics.emailsScanned} | Todos Created: ${metrics.todosCreated} | Affected Revenue: $${totalRev}`,
+          ),
+        },
+      },
+      {
+        type: "heading_2",
+        heading_2: { rich_text: richText("Executive Summary") },
+      },
+      {
+        type: "paragraph",
+        paragraph: { rich_text: richText(summary) },
+      },
+      {
+        type: "heading_2",
+        heading_2: { rich_text: richText("Product Volume Chart") },
+      },
+      {
+        type: "code",
+        code: {
+          language: "mermaid",
+          rich_text: richText(productChartMermaid),
+        },
+      },
+      {
+        type: "heading_2",
+        heading_2: { rich_text: richText("Issue Category Graph") },
+      },
+      {
+        type: "code",
+        code: {
+          language: "mermaid",
+          rich_text: richText(categoryPieMermaid),
+        },
+      },
+      {
+        type: "heading_2",
+        heading_2: { rich_text: richText("Every Product Analytics Breakdown") },
+      },
+      {
+        type: "table",
+        table: {
+          table_width: 9,
+          has_column_header: true,
+          has_row_header: false,
+          children: tableRows,
+        },
+      },
+    ];
+
+    return this.createPage(
+      { page_id: env.NOTION_REPORT_PAGE_ID },
+      {
+        title: { title: richText(`Support & Product Report — ${metrics.date}`) },
+      },
+      children,
+    );
   }
 }

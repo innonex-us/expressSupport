@@ -8,6 +8,20 @@ function getTodayDateString(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+export interface ProductAnalyticsRow {
+  productName: string;
+  sku: string;
+  totalTickets: number;
+  resolved: number;
+  warehouseKnocked: number;
+  packagingIssues: number;
+  deliveryIssues: number;
+  damagedWrongMissing: number;
+  affectedRevenue: number;
+  lastTicketDate: string;
+  notionPageId: string | null;
+}
+
 export class SupportStore {
   private db: DatabaseSync;
 
@@ -16,6 +30,14 @@ export class SupportStore {
     fs.mkdirSync(path.dirname(resolved), { recursive: true });
     this.db = new DatabaseSync(resolved);
     this.migrate();
+  }
+
+  private safeAddColumn(table: string, columnDef: string): void {
+    try {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${columnDef}`);
+    } catch {
+      // column already exists
+    }
   }
 
   private migrate(): void {
@@ -29,9 +51,27 @@ export class SupportStore {
         warehouse_knocked_flag INTEGER NOT NULL DEFAULT 0,
         issue_logged_flag INTEGER NOT NULL DEFAULT 0,
         notion_issue_url TEXT,
+        notion_page_id TEXT,
+        issue_category TEXT,
         summary TEXT,
         date_key TEXT NOT NULL,
         created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS ticket_products (
+        ticket_id TEXT NOT NULL,
+        product_name TEXT NOT NULL,
+        sku TEXT,
+        order_value REAL NOT NULL DEFAULT 0,
+        issue_category TEXT,
+        date_key TEXT NOT NULL,
+        PRIMARY KEY (ticket_id, product_name)
+      );
+
+      CREATE TABLE IF NOT EXISTS product_notion_pages (
+        product_name TEXT PRIMARY KEY,
+        notion_page_id TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
 
@@ -48,9 +88,14 @@ export class SupportStore {
       CREATE TABLE IF NOT EXISTS daily_records (
         date_key TEXT PRIMARY KEY,
         notion_page_id TEXT,
+        notion_report_page_id TEXT,
         synced_at TEXT NOT NULL
       );
     `);
+
+    this.safeAddColumn("processed_tickets", "notion_page_id TEXT");
+    this.safeAddColumn("processed_tickets", "issue_category TEXT");
+    this.safeAddColumn("daily_records", "notion_report_page_id TEXT");
   }
 
   recordTicketAnalysis(input: {
@@ -59,32 +104,67 @@ export class SupportStore {
     customerEmail: string | null;
     decision: string;
     summary: string;
+    issueCategory?: string | null;
   }): void {
     const now = new Date().toISOString();
     const dateKey = now.slice(0, 10);
-    const stmt = this.db.prepare(`
-      INSERT INTO processed_tickets (
-        ticket_id, order_number, customer_email, decision,
-        summary, date_key, created_at, updated_at
+    this.db
+      .prepare(
+        `INSERT INTO processed_tickets (
+          ticket_id, order_number, customer_email, decision,
+          issue_category, summary, date_key, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(ticket_id) DO UPDATE SET
+          order_number = COALESCE(excluded.order_number, processed_tickets.order_number),
+          customer_email = COALESCE(excluded.customer_email, processed_tickets.customer_email),
+          decision = excluded.decision,
+          issue_category = COALESCE(excluded.issue_category, processed_tickets.issue_category),
+          summary = excluded.summary,
+          updated_at = excluded.updated_at`,
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(ticket_id) DO UPDATE SET
-        order_number = COALESCE(excluded.order_number, processed_tickets.order_number),
-        customer_email = COALESCE(excluded.customer_email, processed_tickets.customer_email),
-        decision = excluded.decision,
-        summary = excluded.summary,
-        updated_at = excluded.updated_at
-    `);
-    stmt.run(
-      input.ticketId,
-      input.orderNumber,
-      input.customerEmail,
-      input.decision,
-      input.summary,
-      dateKey,
-      now,
-      now,
-    );
+      .run(
+        input.ticketId,
+        input.orderNumber,
+        input.customerEmail,
+        input.decision,
+        input.issueCategory ?? null,
+        input.summary,
+        dateKey,
+        now,
+        now,
+      );
+  }
+
+  getTicketNotionState(ticketId: string): {
+    notionPageId: string | null;
+    notionIssueUrl: string | null;
+  } {
+    const row = this.db
+      .prepare(
+        "SELECT notion_page_id, notion_issue_url FROM processed_tickets WHERE ticket_id = ?",
+      )
+      .get(ticketId) as
+      | { notion_page_id: string | null; notion_issue_url: string | null }
+      | undefined;
+    return {
+      notionPageId: row?.notion_page_id ?? null,
+      notionIssueUrl: row?.notion_issue_url ?? null,
+    };
+  }
+
+  saveTicketNotionPage(
+    ticketId: string,
+    notionPageId: string,
+    notionIssueUrl: string,
+  ): void {
+    this.db
+      .prepare(
+        `UPDATE processed_tickets
+         SET notion_page_id = ?, notion_issue_url = ?, issue_logged_flag = 1, updated_at = ?
+         WHERE ticket_id = ?`,
+      )
+      .run(notionPageId, notionIssueUrl, new Date().toISOString(), ticketId);
   }
 
   recordTicketExecution(input: {
@@ -95,6 +175,8 @@ export class SupportStore {
     warehouseKnocked?: boolean;
     issueLogged?: boolean;
     notionIssueUrl?: string | null;
+    notionPageId?: string | null;
+    issueCategory?: string | null;
   }): void {
     const now = new Date().toISOString();
     const dateKey = now.slice(0, 10);
@@ -108,8 +190,9 @@ export class SupportStore {
           `INSERT INTO processed_tickets (
             ticket_id, order_number, customer_email, decision,
             resolved_flag, warehouse_knocked_flag, issue_logged_flag,
-            notion_issue_url, date_key, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            notion_issue_url, notion_page_id, issue_category,
+            date_key, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           input.ticketId,
@@ -120,6 +203,8 @@ export class SupportStore {
           input.warehouseKnocked ? 1 : 0,
           input.issueLogged ? 1 : 0,
           input.notionIssueUrl ?? null,
+          input.notionPageId ?? null,
+          input.issueCategory ?? null,
           dateKey,
           now,
           now,
@@ -136,6 +221,8 @@ export class SupportStore {
           warehouse_knocked_flag = MAX(warehouse_knocked_flag, ?),
           issue_logged_flag = MAX(issue_logged_flag, ?),
           notion_issue_url = COALESCE(?, notion_issue_url),
+          notion_page_id = COALESCE(?, notion_page_id),
+          issue_category = COALESCE(?, issue_category),
           updated_at = ?
         WHERE ticket_id = ?`,
       )
@@ -146,9 +233,118 @@ export class SupportStore {
         input.warehouseKnocked ? 1 : 0,
         input.issueLogged ? 1 : 0,
         input.notionIssueUrl ?? null,
+        input.notionPageId ?? null,
+        input.issueCategory ?? null,
         now,
         input.ticketId,
       );
+  }
+
+  recordTicketProducts(input: {
+    ticketId: string;
+    products: Array<{ title: string; sku: string | null }>;
+    orderValue: number;
+    issueCategory: string | null;
+  }): ProductAnalyticsRow[] {
+    const dateKey = getTodayDateString();
+    const unique = new Map<string, string | null>();
+    for (const p of input.products) {
+      const name = p.title.trim();
+      if (name && !unique.has(name)) {
+        unique.set(name, p.sku);
+      }
+    }
+
+    if (unique.size === 0) {
+      unique.set("General / Unknown", null);
+    }
+
+    const perProductValue =
+      unique.size > 0 ? Number((input.orderValue / unique.size).toFixed(2)) : 0;
+
+    const stmt = this.db.prepare(`
+      INSERT INTO ticket_products (
+        ticket_id, product_name, sku, order_value, issue_category, date_key
+      ) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(ticket_id, product_name) DO UPDATE SET
+        sku = COALESCE(excluded.sku, ticket_products.sku),
+        order_value = excluded.order_value,
+        issue_category = COALESCE(excluded.issue_category, ticket_products.issue_category),
+        date_key = excluded.date_key
+    `);
+
+    for (const [productName, sku] of unique.entries()) {
+      stmt.run(
+        input.ticketId,
+        productName,
+        sku ?? null,
+        perProductValue,
+        input.issueCategory,
+        dateKey,
+      );
+    }
+
+    const all = this.getAllProductAnalytics();
+    return all.filter((row) => unique.has(row.productName));
+  }
+
+  getAllProductAnalytics(): ProductAnalyticsRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT
+          tp.product_name AS productName,
+          COALESCE(MAX(tp.sku), '') AS sku,
+          COUNT(*) AS totalTickets,
+          COALESCE(SUM(CASE WHEN pt.resolved_flag = 1 OR pt.decision = 'resolve' THEN 1 ELSE 0 END), 0) AS resolved,
+          COALESCE(SUM(CASE WHEN pt.warehouse_knocked_flag = 1 OR pt.decision = 'knock_warehouse' THEN 1 ELSE 0 END), 0) AS warehouseKnocked,
+          COALESCE(SUM(CASE WHEN COALESCE(tp.issue_category, pt.issue_category) = 'Packaging' THEN 1 ELSE 0 END), 0) AS packagingIssues,
+          COALESCE(SUM(CASE WHEN COALESCE(tp.issue_category, pt.issue_category) = 'Delivery' THEN 1 ELSE 0 END), 0) AS deliveryIssues,
+          COALESCE(SUM(CASE WHEN COALESCE(tp.issue_category, pt.issue_category) IN ('Damaged', 'Wrong Item', 'Missing Item') THEN 1 ELSE 0 END), 0) AS damagedWrongMissing,
+          COALESCE(SUM(tp.order_value), 0) AS affectedRevenue,
+          MAX(tp.date_key) AS lastTicketDate,
+          pnp.notion_page_id AS notionPageId
+        FROM ticket_products tp
+        LEFT JOIN processed_tickets pt ON pt.ticket_id = tp.ticket_id
+        LEFT JOIN product_notion_pages pnp ON pnp.product_name = tp.product_name
+        GROUP BY tp.product_name
+        ORDER BY totalTickets DESC, affectedRevenue DESC`,
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      productName: String(r.productName),
+      sku: String(r.sku ?? ""),
+      totalTickets: Number(r.totalTickets ?? 0),
+      resolved: Number(r.resolved ?? 0),
+      warehouseKnocked: Number(r.warehouseKnocked ?? 0),
+      packagingIssues: Number(r.packagingIssues ?? 0),
+      deliveryIssues: Number(r.deliveryIssues ?? 0),
+      damagedWrongMissing: Number(r.damagedWrongMissing ?? 0),
+      affectedRevenue: Number(Number(r.affectedRevenue ?? 0).toFixed(2)),
+      lastTicketDate: String(r.lastTicketDate ?? getTodayDateString()),
+      notionPageId: r.notionPageId ? String(r.notionPageId) : null,
+    }));
+  }
+
+  getIssueCategoryCounts(): Array<{ category: string; count: number }> {
+    const rows = this.db
+      .prepare(
+        `SELECT COALESCE(issue_category, 'General') AS category, COUNT(*) AS count
+         FROM processed_tickets
+         GROUP BY COALESCE(issue_category, 'General')
+         ORDER BY count DESC`,
+      )
+      .all() as Array<{ category: string; count: number }>;
+    return rows.map((r) => ({ category: r.category, count: Number(r.count) }));
+  }
+
+  saveProductNotionPageId(productName: string, notionPageId: string): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO product_notion_pages (product_name, notion_page_id, updated_at)
+         VALUES (?, ?, ?)`,
+      )
+      .run(productName, notionPageId, new Date().toISOString());
   }
 
   hasProcessedEmail(messageId: string): boolean {
@@ -250,9 +446,33 @@ export class SupportStore {
   saveDailyNotionPageId(dateKey: string, notionPageId: string): void {
     this.db
       .prepare(
-        `INSERT OR REPLACE INTO daily_records (date_key, notion_page_id, synced_at)
-         VALUES (?, ?, ?)`,
+        `INSERT INTO daily_records (date_key, notion_page_id, synced_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(date_key) DO UPDATE SET
+           notion_page_id = excluded.notion_page_id,
+           synced_at = excluded.synced_at`,
       )
       .run(dateKey, notionPageId, new Date().toISOString());
+  }
+
+  getDailyReportSubpageId(dateKey: string): string | null {
+    const row = this.db
+      .prepare(
+        "SELECT notion_report_page_id FROM daily_records WHERE date_key = ?",
+      )
+      .get(dateKey) as { notion_report_page_id: string | null } | undefined;
+    return row?.notion_report_page_id ?? null;
+  }
+
+  saveDailyReportSubpageId(dateKey: string, reportPageId: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO daily_records (date_key, notion_report_page_id, synced_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(date_key) DO UPDATE SET
+           notion_report_page_id = excluded.notion_report_page_id,
+           synced_at = excluded.synced_at`,
+      )
+      .run(dateKey, reportPageId, new Date().toISOString());
   }
 }

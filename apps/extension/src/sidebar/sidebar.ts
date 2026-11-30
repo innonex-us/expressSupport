@@ -63,6 +63,7 @@ class SidebarController {
   private activeTicket: ZendeskTicketPayload | null = null;
   private analysis: TicketAnalysisResult | null = null;
   private liveSteps: LiveStep[] = [];
+  private liveProgressCollapsed = false;
   private banner: { kind: "info" | "success" | "error"; text: string } | null = null;
   private backendUrl = "http://127.0.0.1:4000";
   private apiSecret = "";
@@ -112,6 +113,7 @@ class SidebarController {
       if (data.ticketId !== this.activeTicketId) {
         this.analysis = null;
         this.liveSteps = [];
+        this.liveProgressCollapsed = false;
         this.banner = null;
       }
       this.activeTicketId = data.ticketId;
@@ -137,6 +139,7 @@ class SidebarController {
     this.loading = true;
     this.analysis = null;
     this.banner = null;
+    this.liveProgressCollapsed = false;
     this.liveSteps = [
       {
         id: "read_zendesk",
@@ -159,6 +162,12 @@ class SidebarController {
       {
         id: "ai_triage",
         label: "4. Run AI Triage & Draft Reply",
+        status: "pending",
+        detail: "Waiting...",
+      },
+      {
+        id: "sync_notion",
+        label: "5. Save Tracker & Product Analytics",
         status: "pending",
         detail: "Waiting...",
       },
@@ -194,7 +203,12 @@ class SidebarController {
 
         port.onMessage.addListener((event: AnalyzeStreamEvent) => {
           if (event.type === "progress") {
-            if (event.step === "extract_hints" || event.step === "query_shopify" || event.step === "ai_triage") {
+            if (
+              event.step === "extract_hints" ||
+              event.step === "query_shopify" ||
+              event.step === "ai_triage" ||
+              event.step === "sync_notion"
+            ) {
               this.setLiveStep(event.step, {
                 status: event.status,
                 detail: event.detail,
@@ -436,12 +450,27 @@ class SidebarController {
       })
       .join("");
 
+    const doneCount = this.liveSteps.filter((s) => s.status === "done").length;
+    const totalCount = this.liveSteps.length;
+    const isCollapsed = this.liveProgressCollapsed;
+
     return `
-      <div class="card">
-        <div class="card-header">
+      <div class="card${isCollapsed ? " is-collapsed" : ""}">
+        <button
+          type="button"
+          class="card-header-toggle"
+          id="btn-toggle-live-progress"
+          aria-expanded="${!isCollapsed}"
+          aria-controls="live-steps-list"
+          title="${isCollapsed ? "Expand Live Progress" : "Collapse Live Progress"}"
+        >
           <span class="section-label">${ICONS.sparkles}<span>Live Progress</span></span>
-        </div>
-        <div class="steps-list">${rows}</div>
+          <span class="card-header-right">
+            <span class="pill">${doneCount}/${totalCount}</span>
+            <span class="collapse-chevron">${ICONS.chevronDown}</span>
+          </span>
+        </button>
+        ${isCollapsed ? "" : `<div class="steps-list" id="live-steps-list">${rows}</div>`}
       </div>
     `;
   }
@@ -492,6 +521,11 @@ class SidebarController {
             <span class="pill ${escapeHtml(this.analysis.decision)}">${decisionIcon}<span>${decisionLabel}</span></span>
           </div>
           <div>${escapeHtml(this.analysis.summary)}</div>
+          ${
+            this.analysis.notionTrackerUrl
+              ? `<a class="link" href="${escapeHtml(this.analysis.notionTrackerUrl)}" target="_blank"><span>Open in Notion Followup Tracker</span>${ICONS.externalLink}</a>`
+              : ""
+          }
         </div>
 
         <div class="card">
@@ -701,6 +735,14 @@ class SidebarController {
 
     document.getElementById("btn-refresh")?.addEventListener("click", () => {
       void Promise.all([this.refreshHealthAndMetrics(), this.refreshActiveTicket()]);
+    });
+    document.getElementById("btn-toggle-live-progress")?.addEventListener("click", () => {
+      const draftEl = document.getElementById("draft-reply") as HTMLTextAreaElement | null;
+      if (draftEl && this.analysis) {
+        this.analysis.suggestedReply = draftEl.value;
+      }
+      this.liveProgressCollapsed = !this.liveProgressCollapsed;
+      this.render();
     });
     document.getElementById("btn-analyze")?.addEventListener("click", () => void this.handleAnalyze());
     document.getElementById("btn-insert")?.addEventListener("click", () => void this.handleInsertDraft());

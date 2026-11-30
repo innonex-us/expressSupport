@@ -37,6 +37,12 @@ const EnvSchema = z.object({
   NOTION_DAILY_RECORDS_DB_ID: z
     .string()
     .default("427b6b40183381da9ce7fce73ea6a93f"),
+  NOTION_PRODUCT_ANALYTICS_DB_ID: z
+    .string()
+    .default("428b6b4018338103ad1bd0090c72e626"),
+  NOTION_REPORT_PAGE_ID: z
+    .string()
+    .default("428b6b40183381b59bfbd7f2d936d767"),
 
   EMAIL_PROVIDER: z.enum(["gmail", "outlook"]).default("gmail"),
   WAREHOUSE_EMAIL: z

@@ -86,6 +86,7 @@ export const TicketAnalysisResultSchema = z.object({
   summary: z.string(),
   suggestedReply: z.string(),
   issue: TicketIssueDetailsSchema.nullable(),
+  notionTrackerUrl: z.string().nullable().optional(),
 });
 export type TicketAnalysisResult = z.infer<typeof TicketAnalysisResultSchema>;
 
@@ -135,6 +136,7 @@ export type AnalyzeStepId =
   | "extract_hints"
   | "query_shopify"
   | "ai_triage"
+  | "sync_notion"
   | "complete";
 
 export type AnalyzeStepStatus = "running" | "done" | "error";
