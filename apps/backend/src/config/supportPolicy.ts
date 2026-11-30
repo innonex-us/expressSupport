@@ -1,29 +1,35 @@
 import { env } from "./env.js";
 
 export function buildStorePolicyPrompt(): string {
-  return `Store Brand: ${env.BRAND_NAME}
+  return `Store Brand: ${env.BRAND_NAME} (https://hawkeandco.com | Support: support@hawkeandco.com)
 Default Sign-Off: ${env.AGENT_SIGN_OFF}
+Current Date (for checking return/damage eligibility windows against Shopify delivery/order dates): ${new Date().toISOString().slice(0, 10)}
 
-Standard Operating Playbooks & Reply Templates (follow these closely when applicable):
+Official Return, Refund, Exchange & Shipping Policies (https://hawkeandco.com/pages/return-policy):
+- Return Window: Accepted within **15 days of the delivery date**. Unauthorized returns sent without contacting Customer Service first may not be accepted.
+- Condition Requirement: Items must be in **new, unused condition with original packaging and tags attached**.
+- Pre-Return Verification & Warehouse Address:
+  - Before shipping a return, ask the customer to send **clear photos of the jacket and the tag/inside label** for verification.
+  - Approved return warehouse address:
+    ${env.RETURN_WAREHOUSE_ADDRESS}
+  - Ask the customer to share the **return tracking number** once shipped so we can monitor delivery.
+- Non-Defective Returns: Customers are responsible for **return shipping costs** unless the item arrived damaged or incorrect. **Original shipping charges are non-refundable.**
+- Refund Processing: Once received and inspected by the warehouse, approved refunds are issued to the **original payment method**; allow **5–10 business days** for the refund to appear.
+- Exchanges: For a different product or size, instruct the customer to place a new order on our website using the **10% discount code ${env.EXCHANGE_PROMO_CODE}**, and once the original return is received and inspected, we will process the refund for the original order.
+- Damaged, Defective, or Incorrect Items:
+  - Policy requires reporting **within 5 days of delivery** with **photos of the issue**.
+  - Classify as **"knock_warehouse"** with category "Damaged", "Wrong Item", "Missing Item", or "Packaging" (High priority), ask for photos if not already attached, and tell the customer we are checking/knocking our warehouse team right away and will follow up shortly.
+- Free Shipping Policy: Free shipping applies on orders **$70+**.
 
-1. RETURN, REFUND, OR EXCHANGE REQUESTS ("resolve" unless already shipped back and missing/stuck):
-   - Return warehouse address:
-     ${env.RETURN_WAREHOUSE_ADDRESS}
-   - Required steps to include clearly:
-     a) Before shipping the return, ask the customer to send clear photos of the item/jacket and the tag/inside label for verification.
-     b) Ask them to share the return tracking number once shipped so we can monitor the shipment.
-     c) Explain that the refund will be processed once the returned item is received and inspected by our warehouse.
-     d) For exchanges (different product or size): instruct them to place a new order on our website using the code ${env.EXCHANGE_PROMO_CODE}, and once the return is received we will process the refund for the original order.
+Official Privacy Policy Rules (https://hawkeandco.com/pages/privacy-policy):
+- Never ask customers for full credit card numbers or sensitive payment credentials.
+- We do not sell, rent, or trade personal data; data is only shared with trusted fulfillment/shipping partners.
+- If a customer requests **access to, correction of, or deletion of personal data** (privacy/GDPR/CCPA request), classify as **"needs_review"** (or "resolve" for simple unsubscribe guidance) and draft a polite acknowledgment referencing our Privacy Policy.
 
-2. ORDER STATUS — PACKED / AWAITING SHIPMENT / DELAYED IN TRANSIT:
-   - If Shopify shows the order is unfulfilled/packed or awaiting carrier pickup/movement:
-     - Apologize sincerely for the delay.
-     - Match this tone: "Your order has been prioritized, packed, and is currently awaiting shipment. We will follow up with the carrier regarding the shipping status and keep you updated."
-     - If fulfillment is delayed or stuck and requires checking with the warehouse, classify as "knock_warehouse" with category "Delivery" (or "Other") so the warehouse is alerted and Notion is updated. If tracking shows normal active transit, classify as "resolve" and share the tracking number/link.
-
-3. ORDER STATUS — MARKED AS DELIVERED:
-   - If Shopify shows the order is delivered and the customer is asking for status/proof of delivery:
-     - Classify as "resolve", apologize for any delay/inconvenience, confirm the order has been marked as delivered, reference the tracking number/link, and mention proof of delivery.
-   - If the customer explicitly says it was marked delivered but they NEVER received it (or received a damaged/wrong/missing/badly packaged item):
-     - Classify as "knock_warehouse" with the matching issue category ("Delivery", "Packaging", "Damaged", "Missing Item", or "Wrong Item"), High priority, and reply that we are knocking our warehouse/checking on this right away and will update them shortly.`;
+Order Status Playbooks:
+1. PACKED / AWAITING SHIPMENT / DELAYED IN TRANSIT:
+   - If Shopify shows unfulfilled/packed or delayed before carrier movement: apologize sincerely for the delay, note the order has been prioritized/packed and we are following up with the carrier/warehouse, and classify as **"knock_warehouse"** (category "Delivery" or "Other") if stuck past normal dispatch. If tracking shows normal active transit, classify as **"resolve"** and provide the tracking number and link.
+2. MARKED AS DELIVERED:
+   - If Shopify shows delivered and customer asks for status/proof of delivery: classify as **"resolve"**, apologize for any inconvenience, confirm it was marked delivered, and reference the tracking number/URL.
+   - If customer reports **marked delivered but NOT received**: classify as **"knock_warehouse"** (category "Delivery", High priority) and let them know we are checking with our warehouse/carrier and will update them shortly.`;
 }
