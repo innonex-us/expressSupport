@@ -78,7 +78,8 @@ class SidebarController {
   private activeTicket: ZendeskTicketPayload | null = null;
   private analysis: TicketAnalysisResult | null = null;
   private liveSteps: LiveStep[] = [];
-  private liveProgressCollapsed = false;
+  private liveProgressCollapsed = true;
+  private openStockIndexes = new Set<number>();
   private banner: { kind: "info" | "success" | "error"; text: string } | null = null;
   private tabStates = new Map<number, TabSessionState>();
   private backendUrl = "http://127.0.0.1:4000";
@@ -211,7 +212,8 @@ class SidebarController {
         this.activeTicket = data.ticket;
         this.analysis = null;
         this.liveSteps = [];
-        this.liveProgressCollapsed = false;
+        this.liveProgressCollapsed = true;
+        this.openStockIndexes.clear();
         this.banner = null;
       } else {
         this.activeTicketId = data.ticketId;
@@ -237,7 +239,8 @@ class SidebarController {
     this.loading = true;
     this.analysis = null;
     this.banner = null;
-    this.liveProgressCollapsed = false;
+    this.liveProgressCollapsed = true;
+    this.openStockIndexes.clear();
     this.liveSteps = [
       {
         id: "read_zendesk",
@@ -585,6 +588,138 @@ class SidebarController {
     return `${totalPrice}${code}`;
   }
 
+  private formatShortDate(iso: string | null | undefined): string {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+  }
+
+  private renderDeliveryCard(order: NonNullable<TicketAnalysisResult["order"]>): string {
+    const delivery = order.delivery;
+    const fulfillments = delivery?.fulfillments ?? [];
+    const primary = fulfillments[0] ?? null;
+    const shippingMethod = delivery?.shippingMethod || "";
+
+    const rawStatus =
+      primary?.displayStatus ||
+      primary?.status ||
+      order.fulfillmentStatus ||
+      "UNFULFILLED";
+    const statusLabel = rawStatus.replace(/_/g, " ").toUpperCase();
+    const statusCls =
+      /DELIVERED/.test(statusLabel)
+        ? "ok"
+        : /TRANSIT|OUT FOR DELIVERY|ATTEMPTED/.test(statusLabel)
+          ? "info"
+          : "warn";
+
+    const trackingList =
+      fulfillments.flatMap((f) => f.tracking).length > 0
+        ? fulfillments.flatMap((f) => f.tracking)
+        : order.tracking;
+
+    const latestEvent =
+      fulfillments.map((f) => f.latestEvent).find((e) => Boolean(e)) ?? null;
+
+    const addr = delivery?.address;
+    const addressLines: string[] = [];
+    if (addr?.name) addressLines.push(addr.name);
+    const street = [addr?.address1, addr?.address2].filter(Boolean).join(", ");
+    if (street) addressLines.push(street);
+    const cityLine = [
+      [addr?.city, addr?.provinceCode].filter(Boolean).join(", "),
+      addr?.zip,
+      addr?.countryCode,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    if (cityLine) addressLines.push(cityLine);
+
+    const deliveredOrEstLabel = primary?.deliveredAt
+      ? "Delivered"
+      : primary?.estimatedDeliveryAt
+        ? "Est. Delivery"
+        : "Delivered";
+    const deliveredOrEstValue = primary?.deliveredAt
+      ? this.formatShortDate(primary.deliveredAt)
+      : primary?.estimatedDeliveryAt
+        ? this.formatShortDate(primary.estimatedDeliveryAt)
+        : "Pending";
+
+    return `
+      <div class="card">
+        <div class="card-header">
+          <span class="section-label">${ICONS.truck}<span>Delivery Information</span></span>
+          <div class="header-badges">
+            ${shippingMethod ? `<span class="pill pill-muted">${escapeHtml(shippingMethod)}</span>` : ""}
+            <span class="status-tag ${statusCls}">${escapeHtml(statusLabel)}</span>
+          </div>
+        </div>
+
+        <div class="delivery-grid">
+          <div class="delivery-cell">
+            <span class="delivery-label">Ordered</span>
+            <span class="delivery-value mono">${escapeHtml(this.formatShortDate(order.createdAt))}</span>
+          </div>
+          <div class="delivery-cell">
+            <span class="delivery-label">Fulfilled</span>
+            <span class="delivery-value mono">${escapeHtml(primary?.createdAt ? this.formatShortDate(primary.createdAt) : "Not yet")}</span>
+          </div>
+          <div class="delivery-cell">
+            <span class="delivery-label">In Transit</span>
+            <span class="delivery-value mono">${escapeHtml(primary?.inTransitAt ? this.formatShortDate(primary.inTransitAt) : "No carrier scan")}</span>
+          </div>
+          <div class="delivery-cell">
+            <span class="delivery-label">${escapeHtml(deliveredOrEstLabel)}</span>
+            <span class="delivery-value mono">${escapeHtml(deliveredOrEstValue)}</span>
+          </div>
+        </div>
+
+        ${
+          latestEvent?.message
+            ? `<div class="delivery-event">
+                <div class="delivery-event-msg">${escapeHtml(latestEvent.message)}</div>
+                <div class="delivery-event-meta">${escapeHtml([latestEvent.location, this.formatShortDate(latestEvent.happenedAt)].filter((x) => x && x !== "—").join(" · "))}</div>
+              </div>`
+            : ""
+        }
+
+        ${
+          trackingList.length > 0
+            ? `<div class="link-chips">
+                ${trackingList
+                  .map((t) =>
+                    t.url
+                      ? `<a class="link-chip mono" href="${escapeHtml(t.url)}" target="_blank">${ICONS.truck}<span>${escapeHtml(t.company ? `${t.company}: ` : "")}${escapeHtml(t.number || "Track")}</span>${ICONS.externalLink}</a>`
+                      : `<span class="meta-badge mono">${ICONS.truck}<span>${escapeHtml(t.company ? `${t.company}: ` : "")}${escapeHtml(t.number || "Tracking")}</span></span>`,
+                  )
+                  .join("")}
+              </div>`
+            : `<div class="muted" style="font-size:11.5px;">No carrier tracking number yet</div>`
+        }
+
+        ${
+          addressLines.length > 0
+            ? `<div class="delivery-address">
+                <span class="delivery-label">Ship To</span>
+                <div class="delivery-address-lines">${addressLines.map((l) => escapeHtml(l)).join("<br />")}</div>
+              </div>`
+            : order.shippingSummary
+              ? `<div class="delivery-address">
+                  <span class="delivery-label">Destination</span>
+                  <div class="delivery-address-lines">${escapeHtml(order.shippingSummary)}</div>
+                </div>`
+              : ""
+        }
+      </div>
+    `;
+  }
+
   private renderHealthChip(label: string, ok: boolean): string {
     return `<span class="health-chip ${ok ? "ok" : "miss"}">${ok ? ICONS.checkCircle : ICONS.xCircle}<span>${escapeHtml(label)}</span></span>`;
   }
@@ -787,7 +922,7 @@ class SidebarController {
             </div>
             <div class="line-items">
               ${order.lineItems
-                .map((i) => {
+                .map((i, idx) => {
                   const stock = i.stock;
                   const avail = stock?.available ?? null;
                   const stockCls =
@@ -810,6 +945,10 @@ class SidebarController {
                       : stock?.onlineStorePublished === false
                         ? `<span class="channel-badge muted">Not on Online Store</span>`
                         : "";
+                  const onHandText =
+                    typeof stock?.onHand === "number"
+                      ? `On hand: ${stock.onHand}`
+                      : "";
                   const variantsHtml =
                     stock?.variantStocks && stock.variantStocks.length > 0
                       ? `<div class="variant-stock-strip">
@@ -839,10 +978,22 @@ class SidebarController {
                   </div>
                   ${
                     stock
-                      ? `<div class="stock-meta-row">
-                          <span class="stock-pill ${stockCls}">${escapeHtml(stockLabel)}</span>
-                          ${channelBadge}
-                        </div>${variantsHtml}`
+                      ? `<details class="stock-collapse" data-stock-idx="${idx}"${this.openStockIndexes.has(idx) ? " open" : ""}>
+                          <summary class="stock-collapse-summary">
+                            <span class="stock-summary-left">
+                              <span class="stock-collapse-title">Stock Info</span>
+                              <span class="stock-pill ${stockCls}">${escapeHtml(stockLabel)}</span>
+                            </span>
+                            <span class="collapse-chevron">${ICONS.chevronDown}</span>
+                          </summary>
+                          <div class="stock-collapse-body">
+                            <div class="stock-meta-row">
+                              ${channelBadge}
+                              ${onHandText ? `<span class="meta-badge mono">${escapeHtml(onHandText)}</span>` : ""}
+                            </div>
+                            ${variantsHtml}
+                          </div>
+                        </details>`
                       : ""
                   }
                 </div>
@@ -852,31 +1003,33 @@ class SidebarController {
             </div>
             ${
               order.stockNotice
-                ? `<div class="stock-notice">${escapeHtml(order.stockNotice)}</div>`
+                ? `<details class="stock-collapse">
+                    <summary class="stock-collapse-summary">
+                      <span class="stock-summary-left">
+                        <span class="stock-collapse-title">Stock Info</span>
+                        <span class="stock-pill warn">Scope required</span>
+                      </span>
+                      <span class="collapse-chevron">${ICONS.chevronDown}</span>
+                    </summary>
+                    <div class="stock-collapse-body">
+                      <div class="stock-notice">${escapeHtml(order.stockNotice)}</div>
+                    </div>
+                  </details>`
                 : ""
             }
-            <div class="order-footer">
-              ${
-                order.tracking.length
-                  ? `<div class="link-chips">${order.tracking
-                      .map((t) =>
-                        t.url
-                          ? `<a class="link-chip mono" href="${escapeHtml(t.url)}" target="_blank">${ICONS.truck}<span>${escapeHtml(t.number || "Track")}</span>${ICONS.externalLink}</a>`
-                          : `<span class="meta-badge mono">${ICONS.truck}<span>${escapeHtml(t.number || "Tracking")}</span></span>`,
-                      )
-                      .join("")}</div>`
-                  : `<span class="muted" style="font-size:11.5px;">No tracking number yet</span>`
-              }
-              ${
-                order.adminUrl
-                  ? `<a class="link-chip" href="${escapeHtml(order.adminUrl)}" target="_blank"><span>Shopify Admin</span>${ICONS.externalLink}</a>`
-                  : ""
-              }
-            </div>
+            ${
+              order.adminUrl
+                ? `<div class="order-footer">
+                    <a class="link-chip" href="${escapeHtml(order.adminUrl)}" target="_blank"><span>Shopify Admin</span>${ICONS.externalLink}</a>
+                  </div>`
+                : ""
+            }
           `
               : `<div class="muted" style="font-size:12px;">No matching Shopify order found (Order: <span class="mono">${escapeHtml(this.analysis.extractedOrderNumber || "none")}</span>, Email: ${escapeHtml(this.analysis.extractedCustomerEmail || "none")})</div>`
           }
         </div>
+
+        ${order ? this.renderDeliveryCard(order) : ""}
 
         ${
           this.analysis.issue
@@ -1120,8 +1273,19 @@ class SidebarController {
     document.getElementById("btn-toggle-live-progress")?.addEventListener("click", () => {
       this.syncDraftFromDom();
       this.liveProgressCollapsed = !this.liveProgressCollapsed;
+      void this.persistTabStates();
       this.render();
     });
+    this.root
+      .querySelectorAll<HTMLDetailsElement>("details.stock-collapse[data-stock-idx]")
+      .forEach((detailsEl) => {
+        detailsEl.addEventListener("toggle", () => {
+          const idx = Number(detailsEl.dataset.stockIdx);
+          if (Number.isNaN(idx)) return;
+          if (detailsEl.open) this.openStockIndexes.add(idx);
+          else this.openStockIndexes.delete(idx);
+        });
+      });
     document.getElementById("btn-analyze")?.addEventListener("click", () => void this.handleAnalyze());
     document.getElementById("btn-copy-draft")?.addEventListener("click", () => void this.handleCopyDraft());
     document.getElementById("btn-insert")?.addEventListener("click", () => void this.handleInsertDraft());

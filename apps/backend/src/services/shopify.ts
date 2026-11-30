@@ -18,18 +18,41 @@ const ORDER_FIELDS = `
       currencyCode
     }
   }
+  shippingLine {
+    title
+    code
+  }
   shippingAddress {
     name
+    address1
+    address2
     city
     provinceCode
+    zip
     countryCodeV2
   }
   fulfillments(first: 10) {
     status
+    displayStatus
+    createdAt
+    updatedAt
+    inTransitAt
+    deliveredAt
+    estimatedDeliveryAt
     trackingInfo(first: 10) {
       company
       number
       url
+    }
+    events(first: 10) {
+      nodes {
+        status
+        message
+        happenedAt
+        city
+        province
+        country
+      }
     }
   }
   lineItems(first: 25) {
@@ -55,19 +78,42 @@ interface GraphQlOrderNode {
       currencyCode?: string;
     };
   };
+  shippingLine?: {
+    title?: string | null;
+    code?: string | null;
+  } | null;
   shippingAddress?: {
     name?: string | null;
+    address1?: string | null;
+    address2?: string | null;
     city?: string | null;
     provinceCode?: string | null;
+    zip?: string | null;
     countryCodeV2?: string | null;
   } | null;
   fulfillments?: Array<{
     status?: string;
+    displayStatus?: string | null;
+    createdAt?: string | null;
+    updatedAt?: string | null;
+    inTransitAt?: string | null;
+    deliveredAt?: string | null;
+    estimatedDeliveryAt?: string | null;
     trackingInfo?: Array<{
       company?: string | null;
       number?: string | null;
       url?: string | null;
     }>;
+    events?: {
+      nodes?: Array<{
+        status?: string | null;
+        message?: string | null;
+        happenedAt?: string | null;
+        city?: string | null;
+        province?: string | null;
+        country?: string | null;
+      }>;
+    };
   }>;
   lineItems?: {
     nodes?: Array<{
@@ -238,13 +284,40 @@ export class ShopifyService {
       node.shippingAddress?.countryCodeV2,
     ].filter(Boolean);
 
-    const tracking = (node.fulfillments ?? []).flatMap((f) =>
-      (f.trackingInfo ?? []).map((t) => ({
-        company: t.company ?? null,
-        number: t.number ?? null,
-        url: t.url ?? null,
-      })),
-    );
+    const fulfillments = (node.fulfillments ?? []).map((f) => {
+      const evNodes = [...(f.events?.nodes ?? [])].sort((a, b) =>
+        String(b.happenedAt ?? "").localeCompare(String(a.happenedAt ?? "")),
+      );
+      const topEv = evNodes[0];
+      const evLocation = topEv
+        ? [topEv.city, topEv.province, topEv.country].filter(Boolean).join(", ") || null
+        : null;
+
+      return {
+        status: f.status ?? null,
+        displayStatus: f.displayStatus ?? null,
+        createdAt: f.createdAt ?? null,
+        updatedAt: f.updatedAt ?? null,
+        inTransitAt: f.inTransitAt ?? null,
+        deliveredAt: f.deliveredAt ?? null,
+        estimatedDeliveryAt: f.estimatedDeliveryAt ?? null,
+        tracking: (f.trackingInfo ?? []).map((t) => ({
+          company: t.company ?? null,
+          number: t.number ?? null,
+          url: t.url ?? null,
+        })),
+        latestEvent: topEv
+          ? {
+              status: topEv.status ?? null,
+              message: topEv.message ?? null,
+              happenedAt: topEv.happenedAt ?? null,
+              location: evLocation,
+            }
+          : null,
+      };
+    });
+
+    const tracking = fulfillments.flatMap((f) => f.tracking);
 
     const lineItems = (node.lineItems?.nodes ?? []).map((item) => ({
       title: item.title,
@@ -266,6 +339,22 @@ export class ShopifyService {
       shippingSummary: shippingParts.length ? shippingParts.join(", ") : null,
       tracking,
       lineItems,
+      delivery: {
+        shippingMethod: node.shippingLine?.title ?? null,
+        shippingCode: node.shippingLine?.code ?? null,
+        address: node.shippingAddress
+          ? {
+              name: node.shippingAddress.name ?? null,
+              address1: node.shippingAddress.address1 ?? null,
+              address2: node.shippingAddress.address2 ?? null,
+              city: node.shippingAddress.city ?? null,
+              provinceCode: node.shippingAddress.provinceCode ?? null,
+              zip: node.shippingAddress.zip ?? null,
+              countryCode: node.shippingAddress.countryCodeV2 ?? null,
+            }
+          : null,
+        fulfillments,
+      },
       adminUrl: numericId
         ? `https://${env.SHOPIFY_SHOP_DOMAIN}/admin/orders/${numericId}`
         : undefined,
@@ -421,12 +510,12 @@ export class ShopifyService {
                   id
                   status
                   onlineStoreUrl
-                  variants(first: 16) {
+                  variants(first: 35) {
                     nodes {
                       title
                       sku
                       inventoryItem {
-                        inventoryLevels(first: 10) {
+                        inventoryLevels(first: 5) {
                           nodes {
                             location {
                               id

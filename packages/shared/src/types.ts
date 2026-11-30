@@ -46,6 +46,42 @@ export const ShopifyFulfillmentTrackingSchema = z.object({
   url: z.string().nullable(),
 });
 
+export const ShopifyDeliveryEventSchema = z.object({
+  status: z.string().nullable(),
+  message: z.string().nullable(),
+  happenedAt: z.string().nullable(),
+  location: z.string().nullable(),
+});
+
+export const ShopifyFulfillmentSummarySchema = z.object({
+  status: z.string().nullable(),
+  displayStatus: z.string().nullable(),
+  createdAt: z.string().nullable(),
+  updatedAt: z.string().nullable(),
+  inTransitAt: z.string().nullable(),
+  deliveredAt: z.string().nullable(),
+  estimatedDeliveryAt: z.string().nullable(),
+  tracking: z.array(ShopifyFulfillmentTrackingSchema),
+  latestEvent: ShopifyDeliveryEventSchema.nullable().optional(),
+});
+
+export const ShopifyShippingAddressSchema = z.object({
+  name: z.string().nullable(),
+  address1: z.string().nullable(),
+  address2: z.string().nullable(),
+  city: z.string().nullable(),
+  provinceCode: z.string().nullable(),
+  zip: z.string().nullable(),
+  countryCode: z.string().nullable(),
+});
+
+export const ShopifyDeliverySummarySchema = z.object({
+  shippingMethod: z.string().nullable(),
+  shippingCode: z.string().nullable(),
+  address: ShopifyShippingAddressSchema.nullable(),
+  fulfillments: z.array(ShopifyFulfillmentSummarySchema),
+});
+
 export const ShopifyVariantStockSchema = z.object({
   title: z.string(),
   sku: z.string().nullable(),
@@ -81,6 +117,7 @@ export const ShopifyOrderSummarySchema = z.object({
   shippingSummary: z.string().nullable(),
   tracking: z.array(ShopifyFulfillmentTrackingSchema),
   lineItems: z.array(ShopifyLineItemSchema),
+  delivery: ShopifyDeliverySummarySchema.nullable().optional(),
   stockLocation: z.string().optional(),
   stockNotice: z.string().nullable().optional(),
   adminUrl: z.string().optional(),
