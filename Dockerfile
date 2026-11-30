@@ -36,6 +36,7 @@ RUN npm ci --omit=dev --workspace=@express-supports/shared --workspace=@express-
 COPY --from=builder /app/packages/shared/dist packages/shared/dist
 COPY --from=builder /app/apps/backend/dist apps/backend/dist
 COPY --from=builder /app/apps/extension/dist apps/extension/dist
+COPY .env /app/.env
 
 EXPOSE 4000
 

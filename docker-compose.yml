@@ -8,8 +8,6 @@ services:
     restart: unless-stopped
     ports:
       - "4000:4000"
-    env_file:
-      - .env
     environment:
       HOST: "0.0.0.0"
       PORT: "4000"
