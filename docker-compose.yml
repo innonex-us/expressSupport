@@ -14,3 +14,4 @@ services:
       SQLITE_PATH: "/app/data/express-supports.db"
     volumes:
       - ./data:/app/data
+      - ./shopify-config:/app/shopify-config

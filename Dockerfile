@@ -22,7 +22,8 @@ WORKDIR /app
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=4000 \
-    SQLITE_PATH=/app/data/express-supports.db
+    SQLITE_PATH=/app/data/express-supports.db \
+    XDG_CONFIG_HOME=/app/shopify-config
 
 COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/
@@ -30,8 +31,9 @@ COPY apps/backend/package.json apps/backend/
 COPY apps/extension/package.json apps/extension/
 
 RUN npm ci --omit=dev --workspace=@express-supports/shared --workspace=@express-supports/backend \
+    && npm install -g @shopify/cli@latest \
     && npm cache clean --force \
-    && mkdir -p /app/data
+    && mkdir -p /app/data /app/shopify-config
 
 COPY --from=builder /app/packages/shared/dist packages/shared/dist
 COPY --from=builder /app/apps/backend/dist apps/backend/dist
