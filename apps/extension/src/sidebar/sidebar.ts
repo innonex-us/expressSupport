@@ -25,6 +25,7 @@ interface TabSessionState {
   analysis: TicketAnalysisResult | null;
   liveSteps: LiveStep[];
   liveProgressCollapsed: boolean;
+  deliveryCollapsed?: boolean;
   banner: { kind: "info" | "success" | "error"; text: string } | null;
 }
 
@@ -79,6 +80,7 @@ class SidebarController {
   private analysis: TicketAnalysisResult | null = null;
   private liveSteps: LiveStep[] = [];
   private liveProgressCollapsed = true;
+  private deliveryCollapsed = true;
   private openStockIndexes = new Set<number>();
   private banner: { kind: "info" | "success" | "error"; text: string } | null = null;
   private tabStates = new Map<number, TabSessionState>();
@@ -147,6 +149,7 @@ class SidebarController {
         analysis: this.analysis,
         liveSteps: this.liveSteps,
         liveProgressCollapsed: this.liveProgressCollapsed,
+        deliveryCollapsed: this.deliveryCollapsed,
         banner: this.banner,
       });
     }
@@ -205,6 +208,7 @@ class SidebarController {
         this.analysis = savedForTab.analysis;
         this.liveSteps = savedForTab.liveSteps;
         this.liveProgressCollapsed = savedForTab.liveProgressCollapsed;
+        this.deliveryCollapsed = savedForTab.deliveryCollapsed ?? true;
         this.banner = savedForTab.banner;
       } else if (data.ticketId !== this.activeTicketId || data.tabId !== this.activeTabId) {
         // Ticket URL actually changed (or switched to another Zendesk ticket tab without saved state)
@@ -213,6 +217,7 @@ class SidebarController {
         this.analysis = null;
         this.liveSteps = [];
         this.liveProgressCollapsed = true;
+        this.deliveryCollapsed = true;
         this.openStockIndexes.clear();
         this.banner = null;
       } else {
@@ -240,6 +245,7 @@ class SidebarController {
     this.analysis = null;
     this.banner = null;
     this.liveProgressCollapsed = true;
+    this.deliveryCollapsed = true;
     this.openStockIndexes.clear();
     this.liveSteps = [
       {
@@ -651,16 +657,30 @@ class SidebarController {
         ? this.formatShortDate(primary.estimatedDeliveryAt)
         : "Pending";
 
+    const isCollapsed = this.deliveryCollapsed;
+
     return `
-      <div class="card">
-        <div class="card-header">
+      <div class="card${isCollapsed ? " is-collapsed" : ""}">
+        <button
+          type="button"
+          class="card-header-toggle"
+          id="btn-toggle-delivery"
+          aria-expanded="${!isCollapsed}"
+          aria-controls="delivery-card-body"
+          title="${isCollapsed ? "Expand Delivery Information" : "Collapse Delivery Information"}"
+        >
           <span class="section-label">${ICONS.truck}<span>Delivery Information</span></span>
-          <div class="header-badges">
+          <span class="card-header-right">
             ${shippingMethod ? `<span class="pill pill-muted">${escapeHtml(shippingMethod)}</span>` : ""}
             <span class="status-tag ${statusCls}">${escapeHtml(statusLabel)}</span>
-          </div>
-        </div>
+            <span class="collapse-chevron">${ICONS.chevronDown}</span>
+          </span>
+        </button>
 
+        ${
+          isCollapsed
+            ? ""
+            : `<div class="delivery-body" id="delivery-card-body">
         <div class="delivery-grid">
           <div class="delivery-cell">
             <span class="delivery-label">Ordered</span>
@@ -715,6 +735,8 @@ class SidebarController {
                   <div class="delivery-address-lines">${escapeHtml(order.shippingSummary)}</div>
                 </div>`
               : ""
+        }
+        </div>`
         }
       </div>
     `;
@@ -1273,6 +1295,12 @@ class SidebarController {
     document.getElementById("btn-toggle-live-progress")?.addEventListener("click", () => {
       this.syncDraftFromDom();
       this.liveProgressCollapsed = !this.liveProgressCollapsed;
+      void this.persistTabStates();
+      this.render();
+    });
+    document.getElementById("btn-toggle-delivery")?.addEventListener("click", () => {
+      this.syncDraftFromDom();
+      this.deliveryCollapsed = !this.deliveryCollapsed;
       void this.persistTabStates();
       this.render();
     });

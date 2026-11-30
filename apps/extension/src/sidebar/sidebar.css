@@ -1086,6 +1086,12 @@ label.field-label {
   color: #93c5fd;
 }
 
+.delivery-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .delivery-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
