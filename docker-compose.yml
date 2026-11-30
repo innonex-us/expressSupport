@@ -9,6 +9,7 @@ services:
     ports:
       - "4000:4000"
     environment:
+      NODE_ENV: "production"
       HOST: "0.0.0.0"
       PORT: "4000"
       SQLITE_PATH: "/app/data/express-supports.db"
