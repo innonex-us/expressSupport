@@ -17,6 +17,19 @@ interface LiveStep {
   elapsedMs?: number;
 }
 
+interface TabSessionState {
+  tabId: number;
+  url: string | null;
+  ticketId: string | null;
+  ticket: ZendeskTicketPayload | null;
+  analysis: TicketAnalysisResult | null;
+  liveSteps: LiveStep[];
+  liveProgressCollapsed: boolean;
+  banner: { kind: "info" | "success" | "error"; text: string } | null;
+}
+
+const SESSION_STORAGE_KEY = "es_tab_states_v1";
+
 interface HealthResponse {
   ok: boolean;
   emailProvider: string;
@@ -59,12 +72,15 @@ class SidebarController {
   private health: HealthResponse | null = null;
   private healthError = "";
   private metrics: DailyMetrics | null = null;
+  private activeTabId: number | null = null;
+  private activeTabUrl: string | null = null;
   private activeTicketId: string | null = null;
   private activeTicket: ZendeskTicketPayload | null = null;
   private analysis: TicketAnalysisResult | null = null;
   private liveSteps: LiveStep[] = [];
   private liveProgressCollapsed = false;
   private banner: { kind: "info" | "success" | "error"; text: string } | null = null;
+  private tabStates = new Map<number, TabSessionState>();
   private backendUrl = "http://127.0.0.1:4000";
   private apiSecret = "";
 
@@ -76,11 +92,32 @@ class SidebarController {
     this.backendUrl = String(stored.backendUrl || "http://127.0.0.1:4000");
     this.apiSecret = String(stored.apiSecret || "");
 
+    try {
+      const sessionData = await chrome.storage.session.get(SESSION_STORAGE_KEY);
+      const raw = sessionData?.[SESSION_STORAGE_KEY] as
+        | Record<string, TabSessionState>
+        | undefined;
+      if (raw && typeof raw === "object") {
+        for (const [k, v] of Object.entries(raw)) {
+          const numId = Number(k);
+          if (!Number.isNaN(numId) && v) {
+            this.tabStates.set(numId, v);
+          }
+        }
+      }
+    } catch {
+      // session storage unavailable
+    }
+
     chrome.tabs.onActivated.addListener(() => void this.refreshActiveTicket());
     chrome.tabs.onUpdated.addListener((_id, changeInfo) => {
       if (changeInfo.url || changeInfo.status === "complete") {
         void this.refreshActiveTicket();
       }
+    });
+    chrome.tabs.onRemoved.addListener((tabId) => {
+      this.tabStates.delete(tabId);
+      void this.persistTabStates();
     });
     chrome.runtime.onMessage.addListener((msg) => {
       if (msg?.type === "TICKET_URL_CHANGED") {
@@ -89,6 +126,30 @@ class SidebarController {
     });
 
     await Promise.all([this.refreshHealthAndMetrics(), this.refreshActiveTicket()]);
+  }
+
+  private async persistTabStates() {
+    if (this.activeTabId !== null && this.activeTicketId) {
+      this.tabStates.set(this.activeTabId, {
+        tabId: this.activeTabId,
+        url: this.activeTabUrl,
+        ticketId: this.activeTicketId,
+        ticket: this.activeTicket,
+        analysis: this.analysis,
+        liveSteps: this.liveSteps,
+        liveProgressCollapsed: this.liveProgressCollapsed,
+        banner: this.banner,
+      });
+    }
+    try {
+      const serialized: Record<string, TabSessionState> = {};
+      for (const [k, v] of this.tabStates.entries()) {
+        serialized[String(k)] = v;
+      }
+      await chrome.storage.session.set({ [SESSION_STORAGE_KEY]: serialized });
+    } catch {
+      // ignore storage quota / availability errors
+    }
   }
 
   private async refreshHealthAndMetrics() {
@@ -106,21 +167,50 @@ class SidebarController {
   private async refreshActiveTicket() {
     try {
       const data = await sendBg<{
+        tabId: number | null;
+        url: string | null;
+        isZendesk: boolean;
         ticketId: string | null;
         ticket: ZendeskTicketPayload | null;
       }>({ type: "GET_ACTIVE_TICKET" });
 
-      if (data.ticketId !== this.activeTicketId) {
+      // Keep the current Zendesk response visible when switching to non-Zendesk tabs (Shopify, Gmail, etc.)
+      if (!data.isZendesk) {
+        this.render();
+        return;
+      }
+
+      // Persist the previous Zendesk tab's state before switching
+      if (this.activeTabId !== null && this.activeTabId !== data.tabId && this.activeTicketId) {
+        void this.persistTabStates();
+      }
+
+      this.activeTabId = data.tabId;
+      this.activeTabUrl = data.url;
+
+      const savedForTab = data.tabId !== null ? this.tabStates.get(data.tabId) : undefined;
+      if (savedForTab && savedForTab.ticketId === data.ticketId && data.ticketId !== null) {
+        // Same Zendesk tab & same ticket URL: restore/keep response intact
+        this.activeTicketId = savedForTab.ticketId;
+        this.activeTicket = data.ticket ?? savedForTab.ticket;
+        this.analysis = savedForTab.analysis;
+        this.liveSteps = savedForTab.liveSteps;
+        this.liveProgressCollapsed = savedForTab.liveProgressCollapsed;
+        this.banner = savedForTab.banner;
+      } else if (data.ticketId !== this.activeTicketId || data.tabId !== this.activeTabId) {
+        // Ticket URL actually changed (or switched to another Zendesk ticket tab without saved state)
+        this.activeTicketId = data.ticketId;
+        this.activeTicket = data.ticket;
         this.analysis = null;
         this.liveSteps = [];
         this.liveProgressCollapsed = false;
         this.banner = null;
+      } else {
+        this.activeTicketId = data.ticketId;
+        this.activeTicket = data.ticket;
       }
-      this.activeTicketId = data.ticketId;
-      this.activeTicket = data.ticket;
     } catch {
-      this.activeTicketId = null;
-      this.activeTicket = null;
+      // Do not erase existing analysis on transient tab/content-script read errors
     }
     this.render();
   }
@@ -228,6 +318,7 @@ class SidebarController {
         });
 
         port.onDisconnect.addListener(() => {
+          void chrome.runtime.lastError;
           if (!settled) {
             reject(new Error("Stream disconnected before analysis finished."));
           }
@@ -238,6 +329,7 @@ class SidebarController {
 
       this.analysis = result;
       this.banner = { kind: "success", text: "Analysis complete. Review draft before inserting." };
+      await this.persistTabStates();
       await this.refreshHealthAndMetrics();
     } catch (err) {
       for (const s of this.liveSteps) {
@@ -251,6 +343,7 @@ class SidebarController {
       };
     } finally {
       this.loading = false;
+      void this.persistTabStates();
       this.render();
     }
   }
@@ -260,8 +353,17 @@ class SidebarController {
     const replyText = textarea?.value ?? this.analysis?.suggestedReply ?? "";
     if (!replyText) return;
 
+    if (this.analysis) {
+      this.analysis.suggestedReply = replyText;
+      void this.persistTabStates();
+    }
+
     try {
-      const res = await sendBg<{ inserted: boolean }>({
+      const res = await sendBg<{
+        isZendesk?: boolean;
+        inserted?: boolean;
+        reason?: string;
+      }>({
         type: "INSERT_DRAFT_ACTIVE_TAB",
         replyText,
       });
@@ -271,7 +373,7 @@ class SidebarController {
         await navigator.clipboard.writeText(replyText).catch(() => undefined);
         this.banner = {
           kind: "info",
-          text: "Zendesk composer not focused — copied draft to clipboard.",
+          text: `${res.reason || "Switch to your Zendesk ticket tab with the reply box open."} Copied draft to clipboard.`,
         };
       }
     } catch (err) {
@@ -280,6 +382,7 @@ class SidebarController {
         text: err instanceof Error ? err.message : String(err),
       };
     }
+    void this.persistTabStates();
     this.render();
   }
 
@@ -752,6 +855,12 @@ class SidebarController {
     });
     document.getElementById("btn-analyze")?.addEventListener("click", () => void this.handleAnalyze());
     document.getElementById("btn-insert")?.addEventListener("click", () => void this.handleInsertDraft());
+    document.getElementById("draft-reply")?.addEventListener("input", (e) => {
+      if (this.analysis) {
+        this.analysis.suggestedReply = (e.target as HTMLTextAreaElement).value;
+        void this.persistTabStates();
+      }
+    });
     document.getElementById("btn-resolved")?.addEventListener("click", () => void this.handleExecute("mark_resolved"));
     document.getElementById("btn-warehouse")?.addEventListener("click", () => void this.handleExecute("knock_warehouse"));
     document.getElementById("btn-sync-todos")?.addEventListener("click", () => void this.handleSyncEmailTodos());

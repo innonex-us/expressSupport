@@ -74,22 +74,38 @@ async function queryActiveTab(): Promise<chrome.tabs.Tab> {
   return tab;
 }
 
+function isZendeskUrl(url?: string): boolean {
+  return Boolean(url && /^https:\/\/[^/]+\.zendesk\.com\//i.test(url));
+}
+
 async function sendToActiveTab<T>(message: unknown): Promise<T> {
   const tab = await queryActiveTab();
-  if (!tab.id) {
-    throw new Error("Active tab has no ID.");
+  if (!tab.id || !isZendeskUrl(tab.url)) {
+    return {
+      tabId: tab.id ?? null,
+      url: tab.url ?? null,
+      isZendesk: false,
+      ticketId: null,
+      ticket: null,
+    } as T;
   }
+
   return new Promise((resolve, reject) => {
     chrome.tabs.sendMessage(tab.id!, message, (response) => {
       if (chrome.runtime.lastError) {
         reject(
           new Error(
-            "Open a Zendesk ticket page (*.zendesk.com/agent/tickets/...) and refresh once if needed.",
+            "Zendesk tab not ready yet — refresh the Zendesk tab once after reloading the extension.",
           ),
         );
         return;
       }
-      resolve(response as T);
+      resolve({
+        ...(typeof response === "object" && response !== null ? response : {}),
+        tabId: tab.id,
+        url: tab.url ?? null,
+        isZendesk: true,
+      } as T);
     });
   });
 }
@@ -104,10 +120,15 @@ type RuntimeMessage =
   | { type: "GET_ACTIVE_TICKET" }
   | { type: "INSERT_DRAFT_ACTIVE_TAB"; replyText: string }
   | { type: "CAPTURE_ZENDESK_DOM" }
-  | { type: "OPEN_SIDE_PANEL" };
+  | { type: "OPEN_SIDE_PANEL" }
+  | { type: "TICKET_URL_CHANGED"; ticketId: string | null };
 
 chrome.runtime.onMessage.addListener(
   (message: RuntimeMessage, sender, sendResponse) => {
+    if (!message?.type || message.type === "TICKET_URL_CHANGED") {
+      return false;
+    }
+
     const handle = async () => {
       switch (message.type) {
         case "ANALYZE_TICKET":
@@ -159,6 +180,21 @@ chrome.runtime.onMessage.addListener(
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== "analyze-stream") return;
 
+  let disconnected = false;
+  port.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError;
+    disconnected = true;
+  });
+
+  const safePost = (data: unknown) => {
+    if (disconnected) return;
+    try {
+      port.postMessage(data);
+    } catch {
+      disconnected = true;
+    }
+  };
+
   port.onMessage.addListener(async (msg: { type?: string; payload?: unknown }) => {
     if (msg?.type !== "START_ANALYZE") return;
 
@@ -179,7 +215,7 @@ chrome.runtime.onConnect.addListener((port) => {
 
       if (!res.ok || !res.body) {
         const text = await res.text().catch(() => "");
-        port.postMessage({
+        safePost({
           type: "error",
           error: text || `HTTP ${res.status}`,
         });
@@ -190,7 +226,7 @@ chrome.runtime.onConnect.addListener((port) => {
       const decoder = new TextDecoder();
       let buffer = "";
 
-      while (true) {
+      while (!disconnected) {
         const { value, done } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
@@ -200,22 +236,22 @@ chrome.runtime.onConnect.addListener((port) => {
           const trimmed = line.trim();
           if (!trimmed) continue;
           try {
-            port.postMessage(JSON.parse(trimmed));
+            safePost(JSON.parse(trimmed));
           } catch {
             // ignore partial JSON line
           }
         }
       }
 
-      if (buffer.trim()) {
+      if (!disconnected && buffer.trim()) {
         try {
-          port.postMessage(JSON.parse(buffer.trim()));
+          safePost(JSON.parse(buffer.trim()));
         } catch {
           // ignore trailing malformed line
         }
       }
     } catch (err) {
-      port.postMessage({
+      safePost({
         type: "error",
         error: err instanceof Error ? err.message : String(err),
       });

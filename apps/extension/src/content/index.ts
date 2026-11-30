@@ -31,8 +31,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   }
 
   if (message?.type === "INSERT_DRAFT") {
-    const inserted = insertReplyIntoZendesk(String(message.replyText || ""));
-    sendResponse({ inserted });
+    void insertReplyIntoZendesk(String(message.replyText || ""))
+      .then((result) => sendResponse(result))
+      .catch((err) =>
+        sendResponse({
+          inserted: false,
+          reason: err instanceof Error ? err.message : String(err),
+        }),
+      );
     return true;
   }
 
@@ -86,23 +92,31 @@ function mountSidebarLauncher() {
   `;
 
   shadow.getElementById("open-sidebar-btn")?.addEventListener("click", () => {
-    chrome.runtime.sendMessage({ type: "OPEN_SIDE_PANEL" });
+    if (!chrome.runtime?.id) return;
+    chrome.runtime.sendMessage({ type: "OPEN_SIDE_PANEL" }).catch(() => undefined);
   });
 
   document.body.appendChild(host);
 
   let lastTicketId = getTicketIdFromUrl();
+  let timer: number | undefined;
   const syncVisibility = () => {
+    if (!chrome.runtime?.id) {
+      if (timer !== undefined) window.clearInterval(timer);
+      return;
+    }
     const ticketId = getTicketIdFromUrl();
     host.style.display = ticketId ? "block" : "none";
     if (ticketId !== lastTicketId) {
       lastTicketId = ticketId;
-      chrome.runtime.sendMessage({ type: "TICKET_URL_CHANGED", ticketId }).catch(() => undefined);
+      chrome.runtime
+        .sendMessage({ type: "TICKET_URL_CHANGED", ticketId })
+        .catch(() => undefined);
     }
   };
 
   syncVisibility();
-  setInterval(syncVisibility, 1000);
+  timer = window.setInterval(syncVisibility, 1000);
 }
 
 mountSidebarLauncher();

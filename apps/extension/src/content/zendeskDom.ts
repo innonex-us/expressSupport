@@ -359,38 +359,193 @@ export function captureZendeskDomSnapshot() {
   };
 }
 
-export function insertReplyIntoZendesk(replyText: string): boolean {
-  const ticketId = getTicketIdFromUrl();
-  const root = ticketId ? getActiveWorkspaceRoot(ticketId) : document.body;
-
+function findComposerElement(
+  root: HTMLElement,
+): { el: HTMLElement | HTMLTextAreaElement; selector: string } | null {
   const editorSelectors = [
     '[data-test-id="omnichannel-composer"] [contenteditable="true"]',
     '[data-test-id="omni-composer"] [contenteditable="true"]',
+    '[data-test-id*="composer"] [contenteditable="true"]',
     '.ck-editor__editable[contenteditable="true"]',
+    '.ProseMirror[contenteditable="true"]',
     '[role="textbox"][contenteditable="true"]',
     'textarea[data-test-id="omnichannel-composer-textarea"]',
-    "textarea",
+    'textarea[data-test-id*="composer"]',
+    'textarea[aria-label*="reply" i]',
   ];
 
-  for (const selector of editorSelectors) {
-    const matches = Array.from(root.querySelectorAll(selector));
-    for (const el of matches) {
-      if (!isVisible(el)) continue;
-      el.focus();
-      if (el instanceof HTMLTextAreaElement) {
-        el.value = replyText;
-        el.dispatchEvent(new Event("input", { bubbles: true }));
-        el.dispatchEvent(new Event("change", { bubbles: true }));
-        return true;
+  const searchDocs: ParentNode[] = [root, document.body];
+  for (const frame of Array.from(document.querySelectorAll("iframe"))) {
+    if (!isVisible(frame)) continue;
+    try {
+      if (frame.contentDocument?.body) {
+        searchDocs.push(frame.contentDocument.body);
       }
+    } catch {
+      // cross-origin iframe
+    }
+  }
 
-      if (el.isContentEditable) {
-        el.innerText = replyText;
-        el.dispatchEvent(new InputEvent("input", { bubbles: true, data: replyText }));
-        return true;
+  for (const container of searchDocs) {
+    for (const selector of editorSelectors) {
+      const matches = Array.from(container.querySelectorAll(selector));
+      for (const el of matches) {
+        if (el.closest("#express-supports-sidebar-launcher")) continue;
+        if (!isVisible(el)) continue;
+        return {
+          el: el as HTMLElement | HTMLTextAreaElement,
+          selector,
+        };
+      }
+    }
+
+    // Broad fallback for visible rich-text reply boxes inside the active ticket workspace
+    const editableFallbacks = Array.from(
+      container.querySelectorAll<HTMLElement>('[contenteditable="true"]'),
+    );
+    for (const el of editableFallbacks) {
+      if (el.closest("#express-supports-sidebar-launcher")) continue;
+      if (!isVisible(el)) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.height >= 40 && rect.width >= 150) {
+        return { el, selector: '[contenteditable="true"]' };
       }
     }
   }
 
+  return null;
+}
+
+function tryOpenCollapsedComposer(root: HTMLElement): boolean {
+  const triggerSelectors = [
+    '[data-test-id="omni-composer-reply-button"]',
+    '[data-test-id="omnichannel-composer-trigger"]',
+    'button[aria-label*="Public reply" i]',
+  ];
+  for (const sel of triggerSelectors) {
+    const btn = root.querySelector<HTMLElement>(sel);
+    if (btn && isVisible(btn)) {
+      btn.click();
+      return true;
+    }
+  }
   return false;
+}
+
+function setTextareaValueReactSafe(
+  textarea: HTMLTextAreaElement,
+  value: string,
+): void {
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLTextAreaElement.prototype,
+    "value",
+  )?.set;
+  if (setter) {
+    setter.call(textarea, value);
+  } else {
+    textarea.value = value;
+  }
+  textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  textarea.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function insertIntoContentEditable(el: HTMLElement, replyText: string): boolean {
+  el.scrollIntoView({ block: "nearest" });
+  el.focus();
+
+  const doc = el.ownerDocument;
+  const win = doc.defaultView ?? window;
+
+  try {
+    const selection = win.getSelection();
+    if (selection) {
+      const range = doc.createRange();
+      range.selectNodeContents(el);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+
+    const insertedViaExec = doc.execCommand("insertText", false, replyText);
+    if (insertedViaExec && el.innerText.trim().length > 0) {
+      return true;
+    }
+  } catch {
+    // fall through to paste / direct DOM fallback
+  }
+
+  try {
+    const dt = new DataTransfer();
+    dt.setData("text/plain", replyText);
+    const pasteEvent = new ClipboardEvent("paste", {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: dt,
+    });
+    el.dispatchEvent(pasteEvent);
+    if (el.innerText.trim().length > 0) {
+      return true;
+    }
+  } catch {
+    // fall through
+  }
+
+  // Last-resort DOM paragraph write + input events
+  const paragraphs = replyText
+    .split(/\n{2,}/)
+    .map((block) => `<p>${block.replace(/\n/g, "<br>")}</p>`)
+    .join("");
+  el.innerHTML = paragraphs || `<p>${replyText}</p>`;
+  el.dispatchEvent(
+    new InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertText",
+      data: replyText,
+    }),
+  );
+  el.dispatchEvent(
+    new InputEvent("input", {
+      bubbles: true,
+      inputType: "insertText",
+      data: replyText,
+    }),
+  );
+  return el.innerText.trim().length > 0;
+}
+
+export async function insertReplyIntoZendesk(
+  replyText: string,
+): Promise<{ inserted: boolean; selector?: string; reason?: string }> {
+  const ticketId = getTicketIdFromUrl();
+  const root = ticketId ? getActiveWorkspaceRoot(ticketId) : document.body;
+
+  let match = findComposerElement(root);
+  if (!match && tryOpenCollapsedComposer(root)) {
+    await new Promise((r) => setTimeout(r, 220));
+    match = findComposerElement(root);
+  }
+
+  if (!match) {
+    return {
+      inserted: false,
+      reason: "No visible reply editor found in Zendesk. Click into the reply box once and retry.",
+    };
+  }
+
+  const { el, selector } = match;
+  el.focus();
+
+  if (el instanceof HTMLTextAreaElement) {
+    setTextareaValueReactSafe(el, replyText);
+    return { inserted: true, selector };
+  }
+
+  if (el.isContentEditable) {
+    const ok = insertIntoContentEditable(el, replyText);
+    return ok
+      ? { inserted: true, selector }
+      : { inserted: false, selector, reason: "Editor rejected programmatic text insertion." };
+  }
+
+  return { inserted: false, selector, reason: "Unsupported editor element." };
 }
