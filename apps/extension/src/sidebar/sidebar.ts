@@ -191,9 +191,10 @@ class SidebarController {
 
       this.activeTicketId = data.ticketId;
       this.activeTicket = data.ticket;
+      const imgCount = data.ticket.images?.length ?? 0;
       this.setLiveStep("read_zendesk", {
         status: "done",
-        detail: `Ticket #${data.ticket.ticketId} • ${data.ticket.messages.length} msg(s) • Email: ${data.ticket.customerEmail || "none"}`,
+        detail: `Ticket #${data.ticket.ticketId} • ${data.ticket.messages.length} msg(s) • ${imgCount} image(s) • ${data.ticket.customerEmail || "no email"}`,
         elapsedMs: Date.now() - tRead,
       });
 
@@ -524,6 +525,11 @@ class SidebarController {
           ${
             this.analysis.notionTrackerUrl
               ? `<a class="link" href="${escapeHtml(this.analysis.notionTrackerUrl)}" target="_blank"><span>Open in Notion Followup Tracker</span>${ICONS.externalLink}</a>`
+              : ""
+          }
+          ${
+            this.analysis.notionAnalysisUrl
+              ? `<a class="link" href="${escapeHtml(this.analysis.notionAnalysisUrl)}" target="_blank"><span>Open Timestamped Analysis Log</span>${ICONS.externalLink}</a>`
               : ""
           }
         </div>

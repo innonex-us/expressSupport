@@ -174,7 +174,95 @@ function extractMessages(root: HTMLElement): ZendeskMessage[] {
   ];
 }
 
-export function extractZendeskTicket(): ZendeskTicketPayload | null {
+function isLikelyTicketImage(img: HTMLImageElement): boolean {
+  if (!isVisible(img)) return false;
+  const src = (img.currentSrc || img.src || "").toLowerCase();
+  if (!src || src.startsWith("data:image/svg") || src.endsWith(".svg")) return false;
+  if (/avatar|gravatar|emoji|twemoji|zdstatic\.com\/.*\/icons?/i.test(src)) return false;
+  if (img.closest('[data-test-id*="avatar"], .avatar, [class*="Avatar"]')) return false;
+
+  const rect = img.getBoundingClientRect();
+  if (rect.width < 48 || rect.height < 48) return false;
+  return true;
+}
+
+async function blobToScaledDataUrl(blob: Blob): Promise<string | null> {
+  try {
+    const bitmap = await createImageBitmap(blob);
+    const maxDim = 1024;
+    const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    bitmap.close();
+    return canvas.toDataURL("image/jpeg", 0.82);
+  } catch {
+    return null;
+  }
+}
+
+async function imageSrcToDataUrl(src: string): Promise<string | null> {
+  if (src.startsWith("data:image/")) {
+    return src.length <= 800_000 ? src : null;
+  }
+  try {
+    const res = await fetch(src, { credentials: "include" });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    if (!blob.type.startsWith("image/")) return null;
+    return blobToScaledDataUrl(blob);
+  } catch {
+    return null;
+  }
+}
+
+async function extractTicketImages(root: HTMLElement): Promise<string[]> {
+  const candidateUrls = new Set<string>();
+
+  const commentScope = Array.from(
+    root.querySelectorAll<HTMLElement>(
+      '[data-test-id="omni-log-comment-item"], [data-test-id="omni-log-item"], [data-test-id="ticket-audit-comment"], [data-test-id="conversation-message"], .zd-comment, .comment',
+    ),
+  ).filter(isVisible);
+
+  const searchRoots = commentScope.length > 0 ? commentScope : [root];
+
+  for (const container of searchRoots) {
+    for (const img of Array.from(container.querySelectorAll<HTMLImageElement>("img"))) {
+      if (!isLikelyTicketImage(img)) continue;
+      const src = img.currentSrc || img.src;
+      if (src) candidateUrls.add(src);
+    }
+
+    for (const link of Array.from(container.querySelectorAll<HTMLAnchorElement>("a[href]"))) {
+      if (!isVisible(link)) continue;
+      const href = link.href || "";
+      if (
+        /\/attachments\/token\//i.test(href) ||
+        /\.(png|jpe?g|webp|gif)(\?|$)/i.test(href)
+      ) {
+        candidateUrls.add(href);
+      }
+    }
+  }
+
+  const results: string[] = [];
+  for (const url of Array.from(candidateUrls).slice(0, 6)) {
+    const dataUrl = await imageSrcToDataUrl(url);
+    if (dataUrl) {
+      results.push(dataUrl);
+      if (results.length >= 4) break;
+    }
+  }
+  return results;
+}
+
+export function extractZendeskTicketSync(): ZendeskTicketPayload | null {
   const ticketId = getTicketIdFromUrl();
   if (!ticketId) return null;
 
@@ -207,7 +295,19 @@ export function extractZendeskTicket(): ZendeskTicketPayload | null {
     customerName: customerName || undefined,
     orderNumberHint: orderMatch ? `#${orderMatch[1]}` : undefined,
     messages,
+    images: [],
     ticketUrl: window.location.href,
+  };
+}
+
+export async function extractZendeskTicket(): Promise<ZendeskTicketPayload | null> {
+  const base = extractZendeskTicketSync();
+  if (!base) return null;
+  const root = getActiveWorkspaceRoot(base.ticketId);
+  const images = await extractTicketImages(root);
+  return {
+    ...base,
+    images,
   };
 }
 
@@ -252,7 +352,7 @@ export function captureZendeskDomSnapshot() {
     capturedAt: new Date().toISOString(),
     url: window.location.href,
     ticketId,
-    extractedTicket: extractZendeskTicket(),
+    extractedTicket: extractZendeskTicketSync(),
     visibleTestIds: testIds,
     visibleEditors: editors,
     visibleIframes: iframes,

@@ -21,6 +21,9 @@ const EnvSchema = z.object({
   NVIDIA_API_KEY: z.string().optional().default(""),
   NVIDIA_BASE_URL: z.string().default("https://integrate.api.nvidia.com/v1"),
   NVIDIA_MODEL: z.string().default("nvidia/nemotron-3.5-lightning-30b-a3b"),
+  NVIDIA_VISION_MODEL: z
+    .string()
+    .default("nvidia/nemotron-3.5-super-vl-120b-a12b"),
 
   SHOPIFY_SHOP_DOMAIN: z.string().optional().default(""),
   SHOPIFY_ADMIN_TOKEN: z.string().optional().default(""),
@@ -40,6 +43,9 @@ const EnvSchema = z.object({
   NOTION_PRODUCT_ANALYTICS_DB_ID: z
     .string()
     .default("428b6b4018338103ad1bd0090c72e626"),
+  NOTION_ANALYSIS_HISTORY_DB_ID: z
+    .string()
+    .default("428b6b40183381de946fd5260d173d8c"),
   NOTION_REPORT_PAGE_ID: z
     .string()
     .default("428b6b40183381b59bfbd7f2d936d767"),

@@ -76,16 +76,22 @@ export class SupportWorkflowService {
     });
 
     const tAi = Date.now();
+    const imageCount = payload.images?.length ?? 0;
+    const activeModel =
+      imageCount > 0 ? env.NVIDIA_VISION_MODEL : env.NVIDIA_MODEL;
     emit({
       step: "ai_triage",
       status: "running",
-      detail: `Running AI triage (${env.NVIDIA_MODEL})...`,
+      detail:
+        imageCount > 0
+          ? `Running Vision AI (${activeModel}) on text + ${imageCount} image(s)...`
+          : `Running AI triage (${activeModel})...`,
     });
     const triage = await this.ai.triageTicket(payload, order);
     emit({
       step: "ai_triage",
       status: "done",
-      detail: `Verdict: ${triage.decision} (${Math.round(triage.confidence * 100)}% confidence)`,
+      detail: `Verdict: ${triage.decision} (${Math.round(triage.confidence * 100)}% confidence${imageCount > 0 ? `, ${imageCount} image(s) analyzed` : ""})`,
       elapsedMs: Date.now() - tAi,
     });
 
@@ -114,12 +120,13 @@ export class SupportWorkflowService {
     });
 
     let notionTrackerUrl: string | null = null;
+    let notionAnalysisUrl: string | null = null;
     if (this.notion.isConfigured()) {
       const tNotion = Date.now();
       emit({
         step: "sync_notion",
         status: "running",
-        detail: "Saving ticket to Followup Tracker & updating Product Analytics...",
+        detail: "Saving timestamped analysis, Followup Tracker & Product Analytics...",
       });
 
       const existing = this.store.getTicketNotionState(payload.ticketId);
@@ -174,10 +181,23 @@ export class SupportWorkflowService {
         }
       }
 
+      const loggedAnalysis = await this.notion.logAnalysisHistory({
+        ticketId: payload.ticketId,
+        orderNumber: resolvedOrderNumber,
+        customerEmail: resolvedEmail,
+        decision: triage.decision,
+        confidence: triage.confidence,
+        imagesAnalyzed: imageCount,
+        issue: triage.issue,
+        summary: triage.summary,
+        suggestedReply: triage.suggestedReply,
+      });
+      notionAnalysisUrl = loggedAnalysis.url;
+
       emit({
         step: "sync_notion",
         status: "done",
-        detail: `Saved tracker row & ${affectedProducts.length} product(s) to Notion`,
+        detail: `Saved analysis log, tracker & ${affectedProducts.length} product(s) to Notion`,
         elapsedMs: Date.now() - tNotion,
       });
     }
@@ -199,6 +219,7 @@ export class SupportWorkflowService {
       suggestedReply: triage.suggestedReply,
       issue: triage.issue,
       notionTrackerUrl,
+      notionAnalysisUrl,
     };
   }
 

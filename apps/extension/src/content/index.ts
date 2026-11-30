@@ -9,11 +9,19 @@ const LAUNCHER_ID = "express-supports-sidebar-launcher";
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === "EXTRACT_TICKET") {
-    const ticket = extractZendeskTicket();
-    sendResponse({
-      ticketId: getTicketIdFromUrl(),
-      ticket,
-    });
+    void extractZendeskTicket()
+      .then((ticket) => {
+        sendResponse({
+          ticketId: getTicketIdFromUrl(),
+          ticket,
+        });
+      })
+      .catch(() => {
+        sendResponse({
+          ticketId: getTicketIdFromUrl(),
+          ticket: null,
+        });
+      });
     return true;
   }
 

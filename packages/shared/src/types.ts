@@ -35,6 +35,7 @@ export const ZendeskTicketPayloadSchema = z.object({
   customerName: z.string().optional(),
   orderNumberHint: z.string().optional(),
   messages: z.array(ZendeskMessageSchema).min(1),
+  images: z.array(z.string()).max(6).optional().default([]),
   ticketUrl: z.string().optional(),
 });
 export type ZendeskTicketPayload = z.infer<typeof ZendeskTicketPayloadSchema>;
@@ -87,6 +88,7 @@ export const TicketAnalysisResultSchema = z.object({
   suggestedReply: z.string(),
   issue: TicketIssueDetailsSchema.nullable(),
   notionTrackerUrl: z.string().nullable().optional(),
+  notionAnalysisUrl: z.string().nullable().optional(),
 });
 export type TicketAnalysisResult = z.infer<typeof TicketAnalysisResultSchema>;
 

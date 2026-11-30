@@ -79,10 +79,24 @@ export class NvidiaAiService {
     systemPrompt: string,
     userPrompt: string,
     schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+    imageUrls: string[] = [],
   ): Promise<T> {
     const client = this.assertClient();
+    const hasImages = imageUrls.length > 0;
+    const model = hasImages ? env.NVIDIA_VISION_MODEL : env.NVIDIA_MODEL;
+
+    const userContent = hasImages
+      ? [
+          { type: "text" as const, text: userPrompt },
+          ...imageUrls.slice(0, 4).map((url) => ({
+            type: "image_url" as const,
+            image_url: { url },
+          })),
+        ]
+      : userPrompt;
+
     const requestPayload = {
-      model: env.NVIDIA_MODEL,
+      model,
       temperature: 0.1,
       max_tokens: 1600,
       chat_template_kwargs: { enable_thinking: false },
@@ -91,7 +105,7 @@ export class NvidiaAiService {
           role: "system" as const,
           content: `${systemPrompt}\n\nIMPORTANT: Respond with ONLY a valid JSON object matching the requested schema. No extra prose.`,
         },
-        { role: "user" as const, content: userPrompt },
+        { role: "user" as const, content: userContent },
       ],
     };
 
@@ -102,7 +116,7 @@ export class NvidiaAiService {
     const content = response.choices[0]?.message?.content?.trim();
     if (!content) {
       throw new Error(
-        `AI model ${env.NVIDIA_MODEL} returned an empty response (finish_reason=${response.choices[0]?.finish_reason ?? "unknown"}).`,
+        `AI model ${model} returned an empty response (finish_reason=${response.choices[0]?.finish_reason ?? "unknown"}).`,
       );
     }
     const parsed = extractJsonObject(content);
@@ -167,6 +181,7 @@ Decision rules:
      - reason: concise factual explanation including what went wrong and relevant line items/tracking
      - priority: "High" (damaged, wrong/missing item, lost/stuck delivery, urgent/angry customer), "Medium" (packaging complaint or minor delay), or "Low"
 3. "needs_review": Use when the order cannot be located, the request is ambiguous, or involves complex refunds/chargebacks/fraud requiring human judgment. Still provide a helpful draft reply asking for clarification if needed.
+4. IMAGES: If images are attached from the customer/ticket, inspect every image carefully (check for damage, defects, wrong item/color/size, packaging condition, shipping labels, or jacket & inside tag/label verification photos) and explicitly reflect what you see in "summary", "issue.reason", and "suggestedReply".
 
 Return ONLY JSON matching:
 {
@@ -185,11 +200,13 @@ Return ONLY JSON matching:
           subject: ticket.subject,
           customerName: ticket.customerName,
           customerEmail: ticket.customerEmail,
+          imageCount: ticket.images?.length ?? 0,
           messages: ticket.messages,
         },
         shopifyOrder: order,
       }),
       TicketTriageOutputSchema,
+      ticket.images ?? [],
     );
   }
 

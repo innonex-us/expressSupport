@@ -189,7 +189,7 @@ export class NotionService {
     sku: string | null;
     orderValue: number | null;
   }): Promise<{ id: string; url: string }> {
-    const today = new Date().toISOString().slice(0, 10);
+    const nowIso = new Date().toISOString();
     const properties: Record<string, unknown> = {
       Name: { title: richText(input.name) },
       Followup: { select: { name: input.followup } },
@@ -211,7 +211,7 @@ export class NotionService {
       ...(input.orderValue !== null
         ? { "Order Value": { number: input.orderValue } }
         : {}),
-      "Reported At": { date: { start: today } },
+      "Reported At": { date: { start: nowIso } },
     };
 
     if (input.existingPageId) {
@@ -247,6 +247,50 @@ export class NotionService {
     return this.createPage(
       { database_id: env.NOTION_PRODUCT_ANALYTICS_DB_ID },
       properties,
+    );
+  }
+
+  async logAnalysisHistory(input: {
+    ticketId: string;
+    orderNumber: string | null;
+    customerEmail: string | null;
+    decision: "resolve" | "knock_warehouse" | "needs_review";
+    confidence: number;
+    imagesAnalyzed: number;
+    issue: TicketIssueDetails | null;
+    summary: string;
+    suggestedReply: string;
+  }): Promise<{ id: string; url: string }> {
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const labelTime = now.toISOString().replace("T", " ").slice(0, 16) + " UTC";
+
+    return this.createPage(
+      { database_id: env.NOTION_ANALYSIS_HISTORY_DB_ID },
+      {
+        Analysis: {
+          title: richText(`Ticket #${input.ticketId} — ${labelTime}`),
+        },
+        "Analyzed At": { date: { start: nowIso } },
+        "Ticket Number": { rich_text: richText(input.ticketId) },
+        "Order Number": {
+          rich_text: richText(input.orderNumber ?? "Unknown"),
+        },
+        ...(input.customerEmail
+          ? { "Customer Email": { email: input.customerEmail } }
+          : {}),
+        Decision: { select: { name: input.decision } },
+        Confidence: { number: Number((input.confidence * 100).toFixed(0)) },
+        "Images Analyzed": { number: input.imagesAnalyzed },
+        ...(input.issue
+          ? {
+              "Issue Category": { select: { name: input.issue.category } },
+              Priority: { select: { name: input.issue.priority } },
+            }
+          : {}),
+        Summary: { rich_text: richText(input.summary) },
+        "Suggested Reply": { rich_text: richText(input.suggestedReply) },
+      },
     );
   }
 
