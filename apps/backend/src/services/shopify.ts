@@ -80,7 +80,11 @@ interface GraphQlOrderNode {
 }
 
 interface GraphQlOrdersResponse {
-  data?: { orders?: { nodes?: GraphQlOrderNode[] } };
+  data?: {
+    orders?: { nodes?: GraphQlOrderNode[] };
+    byOrder?: { nodes?: GraphQlOrderNode[] };
+    byEmail?: { nodes?: GraphQlOrderNode[] };
+  };
   errors?: Array<{ message: string }>;
   error?: { message?: string; tryMessage?: string };
 }
@@ -96,60 +100,43 @@ function parseShopifyCliJson(stdout: string): GraphQlOrdersResponse {
 }
 
 export class ShopifyService {
+  private orderCache = new Map<
+    string,
+    { expiresAt: number; value: ShopifyOrderSummary | null }
+  >();
+
   isConfigured(): boolean {
     return Boolean(env.SHOPIFY_SHOP_DOMAIN);
   }
 
-  private async queryOrdersViaHttp(
-    searchQuery: string,
-  ): Promise<GraphQlOrderNode[]> {
-    const endpoint = `https://${env.SHOPIFY_SHOP_DOMAIN}/admin/api/${env.SHOPIFY_API_VERSION}/graphql.json`;
-    const gql = `
-      query FindOrders($query: String!) {
-        orders(first: 5, sortKey: CREATED_AT, reverse: true, query: $query) {
-          nodes {
-            ${ORDER_FIELDS}
-          }
-        }
+  private async runGraphql(
+    gql: string,
+    variables: Record<string, string>,
+  ): Promise<GraphQlOrdersResponse["data"]> {
+    if (env.SHOPIFY_ADMIN_TOKEN) {
+      const endpoint = `https://${env.SHOPIFY_SHOP_DOMAIN}/admin/api/${env.SHOPIFY_API_VERSION}/graphql.json`;
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Shopify-Access-Token": env.SHOPIFY_ADMIN_TOKEN,
+        },
+        body: JSON.stringify({ query: gql, variables }),
+      });
+
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(`Shopify GraphQL error (${res.status}): ${text}`);
       }
-    `;
 
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Shopify-Access-Token": env.SHOPIFY_ADMIN_TOKEN,
-      },
-      body: JSON.stringify({ query: gql, variables: { query: searchQuery } }),
-    });
-
-    if (!res.ok) {
-      const text = await res.text();
-      throw new Error(`Shopify GraphQL error (${res.status}): ${text}`);
-    }
-
-    const json = (await res.json()) as GraphQlOrdersResponse;
-    if (json.errors?.length) {
-      throw new Error(
-        `Shopify GraphQL errors: ${json.errors.map((e) => e.message).join("; ")}`,
-      );
-    }
-
-    return json.data?.orders?.nodes ?? [];
-  }
-
-  private async queryOrdersViaCli(
-    searchQuery: string,
-  ): Promise<GraphQlOrderNode[]> {
-    const gql = `
-      query FindOrders($query: String!) {
-        orders(first: 5, sortKey: CREATED_AT, reverse: true, query: $query) {
-          nodes {
-            ${ORDER_FIELDS}
-          }
-        }
+      const json = (await res.json()) as GraphQlOrdersResponse;
+      if (json.errors?.length) {
+        throw new Error(
+          `Shopify GraphQL errors: ${json.errors.map((e) => e.message).join("; ")}`,
+        );
       }
-    `;
+      return json.data;
+    }
 
     let stdout = "";
     try {
@@ -163,13 +150,13 @@ export class ShopifyService {
           "--query",
           gql,
           "--variables",
-          JSON.stringify({ query: searchQuery }),
+          JSON.stringify(variables),
           "--version",
           env.SHOPIFY_API_VERSION,
           "--json",
           "--no-input",
         ],
-        { timeout: 20000 },
+        { timeout: 15000 },
       );
       stdout = res.stdout;
     } catch (err: unknown) {
@@ -191,18 +178,7 @@ export class ShopifyService {
         `Shopify GraphQL errors: ${parsed.errors.map((e) => e.message).join("; ")}`,
       );
     }
-
-    return parsed.data?.orders?.nodes ?? [];
-  }
-
-  private async queryOrders(searchQuery: string): Promise<GraphQlOrderNode[]> {
-    if (!this.isConfigured()) {
-      return [];
-    }
-    if (env.SHOPIFY_ADMIN_TOKEN) {
-      return this.queryOrdersViaHttp(searchQuery);
-    }
-    return this.queryOrdersViaCli(searchQuery);
+    return parsed.data;
   }
 
   private normalizeOrder(node: GraphQlOrderNode): ShopifyOrderSummary {
@@ -251,25 +227,56 @@ export class ShopifyService {
     orderNumber: string | null,
     customerEmail: string | null,
   ): Promise<ShopifyOrderSummary | null> {
-    if (!this.isConfigured()) {
+    if (!this.isConfigured() || (!orderNumber && !customerEmail)) {
       return null;
     }
 
-    if (orderNumber) {
-      const cleaned = orderNumber.replace(/^#/, "").trim();
-      const byName = await this.queryOrders(`name:#${cleaned} OR name:${cleaned}`);
-      if (byName.length > 0) {
-        return this.normalizeOrder(byName[0]);
-      }
+    const cleanedOrder = orderNumber?.replace(/^#/, "").trim() || "";
+    const cleanedEmail = customerEmail?.trim() || "";
+    const cacheKey = `${cleanedOrder}|${cleanedEmail.toLowerCase()}`;
+    const cached = this.orderCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
     }
 
-    if (customerEmail) {
-      const byEmail = await this.queryOrders(`email:${customerEmail.trim()}`);
-      if (byEmail.length > 0) {
-        return this.normalizeOrder(byEmail[0]);
-      }
+    let matchedNode: GraphQlOrderNode | undefined;
+
+    if (cleanedOrder && cleanedEmail) {
+      const gql = `
+        query FindOrderCombined($byOrder: String!, $byEmail: String!) {
+          byOrder: orders(first: 1, sortKey: CREATED_AT, reverse: true, query: $byOrder) {
+            nodes { ${ORDER_FIELDS} }
+          }
+          byEmail: orders(first: 1, sortKey: CREATED_AT, reverse: true, query: $byEmail) {
+            nodes { ${ORDER_FIELDS} }
+          }
+        }
+      `;
+      const data = await this.runGraphql(gql, {
+        byOrder: `name:#${cleanedOrder} OR name:${cleanedOrder}`,
+        byEmail: `email:${cleanedEmail}`,
+      });
+      matchedNode = data?.byOrder?.nodes?.[0] ?? data?.byEmail?.nodes?.[0];
+    } else {
+      const searchQuery = cleanedOrder
+        ? `name:#${cleanedOrder} OR name:${cleanedOrder}`
+        : `email:${cleanedEmail}`;
+      const gql = `
+        query FindOrderSingle($query: String!) {
+          orders(first: 1, sortKey: CREATED_AT, reverse: true, query: $query) {
+            nodes { ${ORDER_FIELDS} }
+          }
+        }
+      `;
+      const data = await this.runGraphql(gql, { query: searchQuery });
+      matchedNode = data?.orders?.nodes?.[0];
     }
 
-    return null;
+    const result = matchedNode ? this.normalizeOrder(matchedNode) : null;
+    this.orderCache.set(cacheKey, {
+      expiresAt: Date.now() + 60_000,
+      value: result,
+    });
+    return result;
   }
 }

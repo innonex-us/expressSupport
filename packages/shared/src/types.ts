@@ -129,3 +129,25 @@ export const DailyMetricsSchema = z.object({
   todosCreated: z.number(),
 });
 export type DailyMetrics = z.infer<typeof DailyMetricsSchema>;
+
+export type AnalyzeStepId =
+  | "read_zendesk"
+  | "extract_hints"
+  | "query_shopify"
+  | "ai_triage"
+  | "complete";
+
+export type AnalyzeStepStatus = "running" | "done" | "error";
+
+export interface AnalyzeProgressEvent {
+  type: "progress";
+  step: AnalyzeStepId;
+  status: AnalyzeStepStatus;
+  detail: string;
+  elapsedMs?: number;
+}
+
+export type AnalyzeStreamEvent =
+  | AnalyzeProgressEvent
+  | { type: "result"; data: TicketAnalysisResult }
+  | { type: "error"; error: string };

@@ -1,4 +1,5 @@
 import type {
+  AnalyzeProgressEvent,
   DailyMetrics,
   ExecuteTicketAction,
   ExecuteTicketActionResponse,
@@ -29,14 +30,60 @@ export class SupportWorkflowService {
 
   async analyzeTicket(
     payload: ZendeskTicketPayload,
+    onProgress?: (event: AnalyzeProgressEvent) => void,
   ): Promise<TicketAnalysisResult> {
+    const emit = (event: Omit<AnalyzeProgressEvent, "type">) => {
+      onProgress?.({ type: "progress", ...event });
+    };
+
+    const tHints = Date.now();
+    emit({
+      step: "extract_hints",
+      status: "running",
+      detail: "Scanning ticket for order # and customer email...",
+    });
     const hints = await this.ai.extractLookupHints(payload);
+    emit({
+      step: "extract_hints",
+      status: "done",
+      detail: `Order: ${hints.orderNumber ?? "none"} • Email: ${hints.customerEmail ?? "none"}`,
+      elapsedMs: Date.now() - tHints,
+    });
+
+    const tShopify = Date.now();
+    emit({
+      step: "query_shopify",
+      status: "running",
+      detail: this.shopify.isConfigured()
+        ? `Querying Shopify (${env.SHOPIFY_SHOP_DOMAIN})...`
+        : "Shopify not configured, skipping order lookup",
+    });
     const order = await this.shopify.findOrder(
       hints.orderNumber,
       hints.customerEmail,
     );
+    emit({
+      step: "query_shopify",
+      status: "done",
+      detail: order
+        ? `Matched ${order.name} (${order.fulfillmentStatus || "UNFULFILLED"})`
+        : "No matching Shopify order found",
+      elapsedMs: Date.now() - tShopify,
+    });
 
+    const tAi = Date.now();
+    emit({
+      step: "ai_triage",
+      status: "running",
+      detail: `Running AI triage (${env.NVIDIA_MODEL})...`,
+    });
     const triage = await this.ai.triageTicket(payload, order);
+    emit({
+      step: "ai_triage",
+      status: "done",
+      detail: `Verdict: ${triage.decision} (${Math.round(triage.confidence * 100)}% confidence)`,
+      elapsedMs: Date.now() - tAi,
+    });
 
     const resolvedOrderNumber = order?.name ?? hints.orderNumber;
     const resolvedEmail = order?.email ?? hints.customerEmail;
@@ -47,6 +94,12 @@ export class SupportWorkflowService {
       customerEmail: resolvedEmail,
       decision: triage.decision,
       summary: triage.summary,
+    });
+
+    emit({
+      step: "complete",
+      status: "done",
+      detail: "Analysis ready",
     });
 
     return {

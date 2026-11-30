@@ -1,4 +1,6 @@
 import type {
+  AnalyzeStepId,
+  AnalyzeStreamEvent,
   DailyMetrics,
   ExecuteTicketAction,
   ExecuteTicketActionResponse,
@@ -6,6 +8,14 @@ import type {
   ZendeskTicketPayload,
 } from "@express-supports/shared";
 import { ICONS } from "./icons.js";
+
+interface LiveStep {
+  id: AnalyzeStepId;
+  label: string;
+  status: "pending" | "running" | "done" | "error";
+  detail: string;
+  elapsedMs?: number;
+}
 
 interface HealthResponse {
   ok: boolean;
@@ -52,6 +62,7 @@ class SidebarController {
   private activeTicketId: string | null = null;
   private activeTicket: ZendeskTicketPayload | null = null;
   private analysis: TicketAnalysisResult | null = null;
+  private liveSteps: LiveStep[] = [];
   private banner: { kind: "info" | "success" | "error"; text: string } | null = null;
   private backendUrl = "http://127.0.0.1:4000";
   private apiSecret = "";
@@ -100,6 +111,7 @@ class SidebarController {
 
       if (data.ticketId !== this.activeTicketId) {
         this.analysis = null;
+        this.liveSteps = [];
         this.banner = null;
       }
       this.activeTicketId = data.ticketId;
@@ -111,30 +123,113 @@ class SidebarController {
     this.render();
   }
 
+  private setLiveStep(
+    id: AnalyzeStepId,
+    patch: Partial<Omit<LiveStep, "id" | "label">>,
+  ) {
+    const step = this.liveSteps.find((s) => s.id === id);
+    if (!step) return;
+    Object.assign(step, patch);
+    this.render();
+  }
+
   private async handleAnalyze() {
     this.loading = true;
-    this.banner = { kind: "info", text: "Reading Zendesk ticket, checking Shopify, and running AI triage..." };
+    this.analysis = null;
+    this.banner = null;
+    this.liveSteps = [
+      {
+        id: "read_zendesk",
+        label: "1. Read Zendesk Ticket",
+        status: "running",
+        detail: "Extracting ticket thread, customer email, and fields from active tab...",
+      },
+      {
+        id: "extract_hints",
+        label: "2. Extract Order & Email Hints",
+        status: "pending",
+        detail: "Waiting...",
+      },
+      {
+        id: "query_shopify",
+        label: "3. Check Shopify Order",
+        status: "pending",
+        detail: "Waiting...",
+      },
+      {
+        id: "ai_triage",
+        label: "4. Run AI Triage & Draft Reply",
+        status: "pending",
+        detail: "Waiting...",
+      },
+    ];
     this.render();
 
     try {
+      const tRead = Date.now();
       const data = await sendBg<{
         ticketId: string | null;
         ticket: ZendeskTicketPayload | null;
       }>({ type: "GET_ACTIVE_TICKET" });
 
       if (!data.ticket) {
+        this.setLiveStep("read_zendesk", {
+          status: "error",
+          detail: "No active Zendesk ticket found on current tab.",
+        });
         throw new Error("Open a Zendesk ticket (/agent/tickets/...) in the active tab first.");
       }
 
       this.activeTicketId = data.ticketId;
       this.activeTicket = data.ticket;
-      this.analysis = await sendBg<TicketAnalysisResult>({
-        type: "ANALYZE_TICKET",
-        payload: data.ticket,
+      this.setLiveStep("read_zendesk", {
+        status: "done",
+        detail: `Ticket #${data.ticket.ticketId} • ${data.ticket.messages.length} msg(s) • Email: ${data.ticket.customerEmail || "none"}`,
+        elapsedMs: Date.now() - tRead,
       });
+
+      const result = await new Promise<TicketAnalysisResult>((resolve, reject) => {
+        const port = chrome.runtime.connect({ name: "analyze-stream" });
+        let settled = false;
+
+        port.onMessage.addListener((event: AnalyzeStreamEvent) => {
+          if (event.type === "progress") {
+            if (event.step === "extract_hints" || event.step === "query_shopify" || event.step === "ai_triage") {
+              this.setLiveStep(event.step, {
+                status: event.status,
+                detail: event.detail,
+                elapsedMs: event.elapsedMs,
+              });
+            }
+          } else if (event.type === "result") {
+            settled = true;
+            port.disconnect();
+            resolve(event.data);
+          } else if (event.type === "error") {
+            settled = true;
+            port.disconnect();
+            reject(new Error(event.error));
+          }
+        });
+
+        port.onDisconnect.addListener(() => {
+          if (!settled) {
+            reject(new Error("Stream disconnected before analysis finished."));
+          }
+        });
+
+        port.postMessage({ type: "START_ANALYZE", payload: data.ticket });
+      });
+
+      this.analysis = result;
       this.banner = { kind: "success", text: "Analysis complete. Review draft before inserting." };
       await this.refreshHealthAndMetrics();
     } catch (err) {
+      for (const s of this.liveSteps) {
+        if (s.status === "running") {
+          s.status = "error";
+        }
+      }
       this.banner = {
         kind: "error",
         text: err instanceof Error ? err.message : String(err),
@@ -314,6 +409,43 @@ class SidebarController {
     return `<div class="banner ${this.banner.kind}"><span>${icon}</span><span>${escapeHtml(this.banner.text)}</span></div>`;
   }
 
+  private renderLiveSteps(): string {
+    if (this.liveSteps.length === 0) return "";
+    const rows = this.liveSteps
+      .map((s) => {
+        const icon =
+          s.status === "running"
+            ? ICONS.loader
+            : s.status === "done"
+              ? ICONS.checkCircle
+              : s.status === "error"
+                ? ICONS.xCircle
+                : ICONS.circleDot;
+        return `
+          <div class="step-row ${s.status}">
+            <div class="step-left">
+              <span class="step-icon">${icon}</span>
+              <div>
+                <div class="step-title">${escapeHtml(s.label)}</div>
+                <div class="step-detail">${escapeHtml(s.detail)}</div>
+              </div>
+            </div>
+            ${s.elapsedMs !== undefined ? `<span class="step-time">${s.elapsedMs} ms</span>` : ""}
+          </div>
+        `;
+      })
+      .join("");
+
+    return `
+      <div class="card">
+        <div class="card-header">
+          <span class="section-label">${ICONS.sparkles}<span>Live Progress</span></span>
+        </div>
+        <div class="steps-list">${rows}</div>
+      </div>
+    `;
+  }
+
   private renderTicketView(): string {
     const order = this.analysis?.order;
     const decision = this.analysis?.decision;
@@ -346,6 +478,8 @@ class SidebarController {
           <span>${this.loading ? "Analyzing..." : this.analysis ? "Re-Analyze Ticket" : "Analyze Ticket & Check Shopify"}</span>
         </button>
       </div>
+
+      ${this.renderLiveSteps()}
 
       ${this.renderBanner()}
 

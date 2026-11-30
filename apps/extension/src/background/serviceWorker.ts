@@ -155,3 +155,70 @@ chrome.runtime.onMessage.addListener(
     return true;
   },
 );
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== "analyze-stream") return;
+
+  port.onMessage.addListener(async (msg: { type?: string; payload?: unknown }) => {
+    if (msg?.type !== "START_ANALYZE") return;
+
+    try {
+      const settings = await getSettings();
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (settings.apiSecret) {
+        headers["x-api-secret"] = settings.apiSecret;
+      }
+
+      const res = await fetch(`${settings.backendUrl}/api/tickets/analyze-stream`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(msg.payload),
+      });
+
+      if (!res.ok || !res.body) {
+        const text = await res.text().catch(() => "");
+        port.postMessage({
+          type: "error",
+          error: text || `HTTP ${res.status}`,
+        });
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            port.postMessage(JSON.parse(trimmed));
+          } catch {
+            // ignore partial JSON line
+          }
+        }
+      }
+
+      if (buffer.trim()) {
+        try {
+          port.postMessage(JSON.parse(buffer.trim()));
+        } catch {
+          // ignore trailing malformed line
+        }
+      }
+    } catch (err) {
+      port.postMessage({
+        type: "error",
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+});

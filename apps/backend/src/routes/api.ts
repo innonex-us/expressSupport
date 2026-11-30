@@ -43,6 +43,47 @@ export function registerApiRoutes(
     return reply.send(result);
   });
 
+  app.post("/api/tickets/analyze-stream", async (request, reply) => {
+    const parsed = ZendeskTicketPayloadSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: "Invalid ticket payload",
+        details: parsed.error.flatten(),
+      });
+    }
+
+    reply.hijack();
+    const origin = request.headers.origin || "*";
+    reply.raw.writeHead(200, {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "Access-Control-Allow-Origin": origin,
+    });
+
+    const writeEvent = (event: unknown) => {
+      if (!reply.raw.writableEnded) {
+        reply.raw.write(`${JSON.stringify(event)}\n`);
+      }
+    };
+
+    try {
+      const result = await workflow.analyzeTicket(parsed.data, (progress) => {
+        writeEvent(progress);
+      });
+      writeEvent({ type: "result", data: result });
+    } catch (err) {
+      writeEvent({
+        type: "error",
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (!reply.raw.writableEnded) {
+        reply.raw.end();
+      }
+    }
+  });
+
   app.post("/api/tickets/execute", async (request, reply) => {
     const parsed = ExecuteTicketActionSchema.safeParse(request.body);
     if (!parsed.success) {

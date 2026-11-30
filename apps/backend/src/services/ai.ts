@@ -29,7 +29,8 @@ const TicketTriageOutputSchema = z.object({
       reason: z.string(),
       priority: PrioritySchema,
     })
-    .nullable(),
+    .nullable()
+    .default(null),
 });
 
 const EmailTodosOutputSchema = z.object({
@@ -60,6 +61,7 @@ export class NvidiaAiService {
       ? new OpenAI({
           apiKey: env.NVIDIA_API_KEY,
           baseURL: env.NVIDIA_BASE_URL,
+          timeout: 20000,
         })
       : null;
   }
@@ -76,23 +78,33 @@ export class NvidiaAiService {
   private async chatJson<T>(
     systemPrompt: string,
     userPrompt: string,
-    schema: z.ZodType<T>,
+    schema: z.ZodType<T, z.ZodTypeDef, unknown>,
   ): Promise<T> {
     const client = this.assertClient();
-    const response = await client.chat.completions.create({
+    const requestPayload = {
       model: env.NVIDIA_MODEL,
       temperature: 0.1,
-      max_tokens: 2400,
+      max_tokens: 1600,
+      chat_template_kwargs: { enable_thinking: false },
       messages: [
         {
-          role: "system",
+          role: "system" as const,
           content: `${systemPrompt}\n\nIMPORTANT: Respond with ONLY a valid JSON object matching the requested schema. No extra prose.`,
         },
-        { role: "user", content: userPrompt },
+        { role: "user" as const, content: userPrompt },
       ],
-    });
+    };
 
-    const content = response.choices[0]?.message?.content ?? "{}";
+    const response = await client.chat.completions.create(
+      requestPayload as unknown as OpenAI.ChatCompletionCreateParamsNonStreaming,
+    );
+
+    const content = response.choices[0]?.message?.content?.trim();
+    if (!content) {
+      throw new Error(
+        `AI model ${env.NVIDIA_MODEL} returned an empty response (finish_reason=${response.choices[0]?.finish_reason ?? "unknown"}).`,
+      );
+    }
     const parsed = extractJsonObject(content);
     return schema.parse(parsed);
   }
@@ -100,16 +112,20 @@ export class NvidiaAiService {
   async extractLookupHints(
     ticket: ZendeskTicketPayload,
   ): Promise<{ orderNumber: string | null; customerEmail: string | null }> {
-    const regexOrder = ticket.messages
+    const combined = ticket.messages
       .map((m) => m.body)
       .concat(ticket.subject, ticket.orderNumberHint ?? "")
-      .join(" ")
-      .match(/#?([0-9]{4,8})\b/);
+      .join(" ");
+
+    const regexOrder =
+      combined.match(/order\s*#?\s*([0-9]{4,8})\b/i) ||
+      combined.match(/#([0-9]{4,8})\b/);
 
     const fallbackOrder = ticket.orderNumberHint?.trim() || regexOrder?.[1] || null;
     const fallbackEmail = ticket.customerEmail?.trim() || null;
 
-    if (!this.client) {
+    // Fast path: skip an extra LLM round-trip whenever DOM/regex already found a lookup key
+    if (fallbackOrder || fallbackEmail || !this.client) {
       return { orderNumber: fallbackOrder, customerEmail: fallbackEmail };
     }
 
@@ -136,7 +152,7 @@ export class NvidiaAiService {
   async triageTicket(
     ticket: ZendeskTicketPayload,
     order: ShopifyOrderSummary | null,
-  ): Promise<z.infer<typeof TicketTriageOutputSchema>> {
+  ): Promise<z.output<typeof TicketTriageOutputSchema>> {
     const systemPrompt = `You are an e-commerce support automation specialist for ${env.BRAND_NAME}.
 Analyze the customer's Zendesk ticket alongside the live Shopify order record (if found).
 

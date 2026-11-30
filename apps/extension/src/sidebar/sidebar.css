@@ -362,3 +362,80 @@ label {
 .muted {
   color: var(--muted);
 }
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+.steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.step-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.step-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.step-icon {
+  display: inline-flex;
+  margin-top: 2px;
+  color: var(--muted);
+}
+
+.step-row.running {
+  border-color: rgba(59, 130, 246, 0.5);
+}
+
+.step-row.running .step-icon {
+  color: #60a5fa;
+}
+
+.step-row.done .step-icon {
+  color: #86efac;
+}
+
+.step-row.error {
+  border-color: rgba(220, 38, 38, 0.5);
+}
+
+.step-row.error .step-icon {
+  color: #fca5a5;
+}
+
+.step-title {
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.step-detail {
+  font-size: 11px;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+.step-time {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
