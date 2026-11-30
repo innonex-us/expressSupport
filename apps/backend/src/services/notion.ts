@@ -6,6 +6,7 @@ import { Client } from "@notionhq/client";
 import type {
   DailyMetrics,
   EmailTodoItem,
+  ShopifyOrderSummary,
   TicketIssueDetails,
 } from "@express-supports/shared";
 import { env } from "../config/env.js";
@@ -18,6 +19,110 @@ function richText(content: string) {
 function sanitizeSelectOption(value: string): string {
   return value.replace(/,/g, " ").replace(/\s+/g, " ").trim().slice(0, 95) || "General / Unknown";
 }
+
+// ---------------------------------------------------------------------------
+// Stock & delivery formatting helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns a compact stock summary string for all line items in the order.
+ * e.g. "Jacket (HKP-BLK-XL): CLWCA-Ecom 0 avail, 0 on hand; Online Store: Yes"
+ */
+function formatStockSummary(order: ShopifyOrderSummary | null): string {
+  if (!order) return "";
+  const parts = order.lineItems
+    .filter((i) => i.stock)
+    .map((i) => {
+      const s = i.stock!;
+      const avail = s.available ?? 0;
+      const onHand = s.onHand ?? 0;
+      const online = s.onlineStorePublished ? "Yes" : "No";
+      const name = i.variantTitle
+        ? `${i.title} (${i.variantTitle})`
+        : i.title;
+      return `${name}: ${s.locationName} ${avail} avail, ${onHand} on hand; Online Store: ${online}`;
+    });
+  return parts.join(" | ").slice(0, 1900);
+}
+
+/**
+ * Returns a one-line delivery info string.
+ * e.g. "Ground Advantage · WOOD RIDGE, NJ, US · Aug 13 2026 · Shipping Label Created … · USPS: 9234690418…"
+ */
+function formatDeliveryInfo(order: ShopifyOrderSummary | null): string {
+  if (!order?.delivery) return "";
+  const d = order.delivery;
+  const parts: string[] = [];
+
+  if (d.shippingMethod) parts.push(d.shippingMethod);
+
+  const f0 = d.fulfillments?.[0];
+  if (f0?.latestEvent) {
+    const ev = f0.latestEvent;
+    if (ev.location) parts.push(ev.location);
+    if (ev.happenedAt) {
+      try {
+        parts.push(
+          new Date(ev.happenedAt).toLocaleDateString("en-US", {
+            month: "short",
+            day: "numeric",
+            year: "numeric",
+          }),
+        );
+      } catch {
+        parts.push(ev.happenedAt);
+      }
+    }
+    if (ev.message) parts.push(ev.message);
+  }
+
+  if (f0?.tracking?.length) {
+    const t = f0.tracking[0];
+    if (t.company && t.number) parts.push(`${t.company}: ${t.number}`);
+  }
+
+  return parts.join(" · ").slice(0, 1900);
+}
+
+/**
+ * Maps order delivery state to one of the allowed Notion select values:
+ * DELIVERED | IN TRANSIT | CONFIRMED | OUT FOR DELIVERY |
+ * ATTEMPTED DELIVERY | UNFULFILLED | UNKNOWN
+ */
+function normalizeDeliveryStatus(order: ShopifyOrderSummary | null): string {
+  if (!order) return "UNKNOWN";
+  const f0 = order.delivery?.fulfillments?.[0];
+  const raw = (f0?.displayStatus ?? order.fulfillmentStatus ?? "").toUpperCase();
+
+  if (raw.includes("DELIVERED") && !raw.includes("ATTEMPT")) return "DELIVERED";
+  if (raw.includes("OUT_FOR_DELIVERY") || raw.includes("OUT FOR DELIVERY"))
+    return "OUT FOR DELIVERY";
+  if (raw.includes("ATTEMPTED")) return "ATTEMPTED DELIVERY";
+  if (
+    raw.includes("IN_TRANSIT") ||
+    raw.includes("IN TRANSIT") ||
+    raw.includes("PICKED_UP") ||
+    raw.includes("PICKED UP")
+  )
+    return "IN TRANSIT";
+  if (
+    raw.includes("CONFIRMED") ||
+    raw.includes("LABEL_PRINTED") ||
+    raw.includes("LABEL PRINTED") ||
+    raw.includes("LABEL_PURCHASED") ||
+    raw.includes("AWAITING")
+  )
+    return "CONFIRMED";
+  if (
+    raw.includes("UNFULFILLED") ||
+    raw === "" ||
+    raw === "PENDING"
+  )
+    return "UNFULFILLED";
+  return "UNKNOWN";
+}
+
+// ---------------------------------------------------------------------------
 
 function resolveNotionCli(): string | null {
   if (env.NOTION_CLI_PATH && fs.existsSync(env.NOTION_CLI_PATH)) {
@@ -188,8 +293,13 @@ export class NotionService {
     productName: string | null;
     sku: string | null;
     orderValue: number | null;
+    order?: ShopifyOrderSummary | null;
   }): Promise<{ id: string; url: string }> {
     const nowIso = new Date().toISOString();
+    const stockSummary = formatStockSummary(input.order ?? null);
+    const deliveryInfo = formatDeliveryInfo(input.order ?? null);
+    const deliveryStatus = normalizeDeliveryStatus(input.order ?? null);
+
     const properties: Record<string, unknown> = {
       Name: { title: richText(input.name) },
       Followup: { select: { name: input.followup } },
@@ -212,6 +322,13 @@ export class NotionService {
         ? { "Order Value": { number: input.orderValue } }
         : {}),
       "Reported At": { date: { start: nowIso } },
+      ...(stockSummary
+        ? { "CLWCA-Ecom Stock": { rich_text: richText(stockSummary) } }
+        : {}),
+      "Delivery Status": { select: { name: deliveryStatus } },
+      ...(deliveryInfo
+        ? { "Delivery Info": { rich_text: richText(deliveryInfo) } }
+        : {}),
     };
 
     if (input.existingPageId) {
@@ -226,7 +343,26 @@ export class NotionService {
 
   async upsertProductAnalytics(
     row: ProductAnalyticsRow,
+    order?: ShopifyOrderSummary | null,
   ): Promise<{ id: string; url: string }> {
+    // Find the line item matching this product's SKU (or first item if no SKU match)
+    const matchingItem = order?.lineItems.find(
+      (i) => i.sku && i.sku === row.sku,
+    ) ?? order?.lineItems.find((i) => i.stock);
+
+    const clwcaAvailable = matchingItem?.stock?.available ?? null;
+
+    // Build a compact variant stock breakdown string
+    const variantStocks = matchingItem?.stock?.variantStocks ?? [];
+    const stockBreakdown =
+      variantStocks.length > 0
+        ? variantStocks
+            .slice(0, 30)
+            .map((v) => `${v.title ?? v.sku ?? "??"}: ${v.available}`)
+            .join(" | ")
+            .slice(0, 1900)
+        : "";
+
     const properties: Record<string, unknown> = {
       Product: { title: richText(row.productName) },
       SKU: { rich_text: richText(row.sku) },
@@ -238,6 +374,12 @@ export class NotionService {
       "Damaged / Wrong / Missing": { number: row.damagedWrongMissing },
       "Affected Revenue": { number: row.affectedRevenue },
       "Last Ticket Date": { date: { start: row.lastTicketDate } },
+      ...(clwcaAvailable !== null
+        ? { "CLWCA-Ecom Available": { number: clwcaAvailable } }
+        : {}),
+      ...(stockBreakdown
+        ? { "Stock Breakdown": { rich_text: richText(stockBreakdown) } }
+        : {}),
     };
 
     if (row.notionPageId) {
@@ -260,10 +402,15 @@ export class NotionService {
     issue: TicketIssueDetails | null;
     summary: string;
     suggestedReply: string;
+    order?: ShopifyOrderSummary | null;
   }): Promise<{ id: string; url: string }> {
     const now = new Date();
     const nowIso = now.toISOString();
     const labelTime = now.toISOString().replace("T", " ").slice(0, 16) + " UTC";
+
+    const stockSummary = formatStockSummary(input.order ?? null);
+    const deliveryInfo = formatDeliveryInfo(input.order ?? null);
+    const deliveryStatus = normalizeDeliveryStatus(input.order ?? null);
 
     return this.createPage(
       { database_id: env.NOTION_ANALYSIS_HISTORY_DB_ID },
@@ -290,6 +437,13 @@ export class NotionService {
           : {}),
         Summary: { rich_text: richText(input.summary) },
         "Suggested Reply": { rich_text: richText(input.suggestedReply) },
+        ...(stockSummary
+          ? { "Stock Info": { rich_text: richText(stockSummary) } }
+          : {}),
+        "Delivery Status": { select: { name: deliveryStatus } },
+        ...(deliveryInfo
+          ? { "Delivery Info": { rich_text: richText(deliveryInfo) } }
+          : {}),
       },
     );
   }

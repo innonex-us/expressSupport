@@ -170,12 +170,13 @@ export class SupportWorkflowService {
         productName: primaryProduct,
         sku: allSkus || null,
         orderValue: order ? orderValue : null,
+        order,
       });
       this.store.saveTicketNotionPage(payload.ticketId, saved.id, saved.url);
       notionTrackerUrl = saved.url;
 
       for (const prodRow of affectedProducts) {
-        const savedProd = await this.notion.upsertProductAnalytics(prodRow);
+        const savedProd = await this.notion.upsertProductAnalytics(prodRow, order);
         if (!prodRow.notionPageId) {
           this.store.saveProductNotionPageId(prodRow.productName, savedProd.id);
         }
@@ -191,6 +192,7 @@ export class SupportWorkflowService {
         issue: triage.issue,
         summary: triage.summary,
         suggestedReply: triage.suggestedReply,
+        order,
       });
       notionAnalysisUrl = loggedAnalysis.url;
 
