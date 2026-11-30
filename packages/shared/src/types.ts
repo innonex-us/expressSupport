@@ -46,11 +46,26 @@ export const ShopifyFulfillmentTrackingSchema = z.object({
   url: z.string().nullable(),
 });
 
+export const ShopifyVariantStockSchema = z.object({
+  title: z.string(),
+  sku: z.string().nullable(),
+  available: z.number(),
+});
+
+export const ShopifyLineItemStockSchema = z.object({
+  locationName: z.string(),
+  available: z.number().nullable(),
+  onHand: z.number().nullable().optional(),
+  onlineStorePublished: z.boolean().nullable().optional(),
+  variantStocks: z.array(ShopifyVariantStockSchema).optional(),
+});
+
 export const ShopifyLineItemSchema = z.object({
   title: z.string(),
   quantity: z.number(),
   sku: z.string().nullable(),
   variantTitle: z.string().nullable(),
+  stock: ShopifyLineItemStockSchema.nullable().optional(),
 });
 
 export const ShopifyOrderSummarySchema = z.object({
@@ -66,6 +81,8 @@ export const ShopifyOrderSummarySchema = z.object({
   shippingSummary: z.string().nullable(),
   tracking: z.array(ShopifyFulfillmentTrackingSchema),
   lineItems: z.array(ShopifyLineItemSchema),
+  stockLocation: z.string().optional(),
+  stockNotice: z.string().nullable().optional(),
   adminUrl: z.string().optional(),
 });
 export type ShopifyOrderSummary = z.infer<typeof ShopifyOrderSummarySchema>;

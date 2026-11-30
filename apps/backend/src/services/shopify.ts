@@ -79,11 +79,60 @@ interface GraphQlOrderNode {
   };
 }
 
+interface GraphQlInventoryLevelNode {
+  location?: { id?: string; name?: string | null } | null;
+  quantities?: Array<{ name?: string; quantity?: number }>;
+}
+
+interface GraphQlProductVariantNode {
+  id?: string;
+  title?: string | null;
+  sku?: string | null;
+  inventoryItem?: {
+    inventoryLevels?: {
+      nodes?: GraphQlInventoryLevelNode[];
+    };
+  } | null;
+}
+
+interface GraphQlStockLineItemNode {
+  sku?: string | null;
+  variant?: {
+    id?: string;
+    title?: string | null;
+    sku?: string | null;
+    product?: {
+      id?: string;
+      status?: string | null;
+      onlineStoreUrl?: string | null;
+    } | null;
+    inventoryItem?: {
+      inventoryLevels?: {
+        nodes?: GraphQlInventoryLevelNode[];
+      };
+    } | null;
+  } | null;
+}
+
+interface GraphQlProductNode {
+  id: string;
+  status?: string | null;
+  onlineStoreUrl?: string | null;
+  variants?: {
+    nodes?: GraphQlProductVariantNode[];
+  };
+}
+
 interface GraphQlOrdersResponse {
   data?: {
     orders?: { nodes?: GraphQlOrderNode[] };
     byOrder?: { nodes?: GraphQlOrderNode[] };
     byEmail?: { nodes?: GraphQlOrderNode[] };
+    order?: {
+      id: string;
+      lineItems?: { nodes?: GraphQlStockLineItemNode[] };
+    } | null;
+    nodes?: Array<GraphQlProductNode | null>;
   };
   errors?: Array<{ message: string }>;
   error?: { message?: string; tryMessage?: string };
@@ -111,7 +160,7 @@ export class ShopifyService {
 
   private async runGraphql(
     gql: string,
-    variables: Record<string, string>,
+    variables: Record<string, unknown>,
   ): Promise<GraphQlOrdersResponse["data"]> {
     if (env.SHOPIFY_ADMIN_TOKEN) {
       const endpoint = `https://${env.SHOPIFY_SHOP_DOMAIN}/admin/api/${env.SHOPIFY_API_VERSION}/graphql.json`;
@@ -273,10 +322,186 @@ export class ShopifyService {
     }
 
     const result = matchedNode ? this.normalizeOrder(matchedNode) : null;
+    if (result) {
+      await this.enrichOrderWithStock(result);
+    }
     this.orderCache.set(cacheKey, {
       expiresAt: Date.now() + 60_000,
       value: result,
     });
     return result;
+  }
+
+  private extractLocationQuantities(
+    levels: GraphQlInventoryLevelNode[] | undefined,
+    targetLocation: string,
+  ): { available: number | null; onHand: number | null } {
+    if (!levels || levels.length === 0) {
+      return { available: null, onHand: null };
+    }
+
+    const norm = targetLocation.trim().toLowerCase();
+    const match =
+      levels.find((l) => l.location?.name?.trim().toLowerCase() === norm) ??
+      levels.find((l) => l.location?.name?.trim().toLowerCase().includes(norm));
+
+    if (!match) {
+      return { available: 0, onHand: 0 };
+    }
+
+    const avail = match.quantities?.find((q) => q.name === "available")?.quantity;
+    const onHand = match.quantities?.find((q) => q.name === "on_hand")?.quantity;
+    return {
+      available: typeof avail === "number" ? avail : null,
+      onHand: typeof onHand === "number" ? onHand : null,
+    };
+  }
+
+  private async enrichOrderWithStock(order: ShopifyOrderSummary): Promise<void> {
+    const targetLocation = env.SHOPIFY_STOCK_LOCATION;
+    order.stockLocation = targetLocation;
+
+    try {
+      const stockGql = `
+        query OrderLineItemStock($id: ID!) {
+          order(id: $id) {
+            id
+            lineItems(first: 12) {
+              nodes {
+                sku
+                variant {
+                  id
+                  title
+                  sku
+                  product {
+                    id
+                    status
+                    onlineStoreUrl
+                  }
+                  inventoryItem {
+                    inventoryLevels(first: 15) {
+                      nodes {
+                        location {
+                          id
+                          name
+                        }
+                        quantities(names: ["available", "on_hand"]) {
+                          name
+                          quantity
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      `;
+
+      const stockData = await this.runGraphql(stockGql, { id: order.id });
+      const stockNodes = stockData?.order?.lineItems?.nodes ?? [];
+      if (stockNodes.length === 0) return;
+
+      const productIds = Array.from(
+        new Set(
+          stockNodes
+            .map((n) => n.variant?.product?.id)
+            .filter((id): id is string => Boolean(id)),
+        ),
+      ).slice(0, 3);
+
+      const productMap = new Map<string, GraphQlProductNode>();
+      if (productIds.length > 0) {
+        try {
+          const variantsGql = `
+            query ProductVariantStock($ids: [ID!]!) {
+              nodes(ids: $ids) {
+                ... on Product {
+                  id
+                  status
+                  onlineStoreUrl
+                  variants(first: 16) {
+                    nodes {
+                      title
+                      sku
+                      inventoryItem {
+                        inventoryLevels(first: 10) {
+                          nodes {
+                            location {
+                              id
+                              name
+                            }
+                            quantities(names: ["available"]) {
+                              name
+                              quantity
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          `;
+          const prodData = await this.runGraphql(variantsGql, { ids: productIds });
+          for (const node of prodData?.nodes ?? []) {
+            if (node?.id) productMap.set(node.id, node);
+          }
+        } catch {
+          // Non-fatal: keep ordered variant stock even if sibling variant query fails
+        }
+      }
+
+      order.lineItems.forEach((item, idx) => {
+        const matchedStockNode =
+          stockNodes[idx] ??
+          stockNodes.find(
+            (n) => item.sku && (n.sku === item.sku || n.variant?.sku === item.sku),
+          );
+        const variant = matchedStockNode?.variant;
+        if (!variant) return;
+
+        const { available, onHand } = this.extractLocationQuantities(
+          variant.inventoryItem?.inventoryLevels?.nodes,
+          targetLocation,
+        );
+        const product = variant.product;
+        const onlineStorePublished = product
+          ? product.status === "ACTIVE" && Boolean(product.onlineStoreUrl)
+          : null;
+
+        const prodFull = product?.id ? productMap.get(product.id) : undefined;
+        const variantStocks = (prodFull?.variants?.nodes ?? [])
+          .map((v) => {
+            const q = this.extractLocationQuantities(
+              v.inventoryItem?.inventoryLevels?.nodes,
+              targetLocation,
+            );
+            return {
+              title: v.title || v.sku || "Default",
+              sku: v.sku ?? null,
+              available: q.available ?? 0,
+            };
+          })
+          .filter((v) => v.title !== "Default Title");
+
+        item.stock = {
+          locationName: targetLocation,
+          available,
+          onHand,
+          onlineStorePublished,
+          variantStocks: variantStocks.length > 1 ? variantStocks : undefined,
+        };
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/access denied|read_products|read_inventory|read_locations/i.test(msg)) {
+        order.stockNotice = `Grant Shopify scopes read_products, read_inventory, read_locations to view ${targetLocation} stock.`;
+      } else {
+        order.stockNotice = `Could not load ${targetLocation} stock: ${msg}`;
+      }
+    }
   }
 }

@@ -28,6 +28,7 @@ const EnvSchema = z.object({
   SHOPIFY_SHOP_DOMAIN: z.string().optional().default(""),
   SHOPIFY_ADMIN_TOKEN: z.string().optional().default(""),
   SHOPIFY_API_VERSION: z.string().default("2026-10"),
+  SHOPIFY_STOCK_LOCATION: z.string().default("CLWCA-Ecom"),
 
   NOTION_TOKEN: z.string().optional().default(""),
   NOTION_CLI_PATH: z.string().optional().default(""),

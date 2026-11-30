@@ -787,22 +787,74 @@ class SidebarController {
             </div>
             <div class="line-items">
               ${order.lineItems
-                .map(
-                  (i) => `
+                .map((i) => {
+                  const stock = i.stock;
+                  const avail = stock?.available ?? null;
+                  const stockCls =
+                    avail === null
+                      ? "neutral"
+                      : avail > 3
+                        ? "ok"
+                        : avail > 0
+                          ? "warn"
+                          : "danger";
+                  const stockLabel =
+                    avail === null
+                      ? `${stock?.locationName || "CLWCA-Ecom"}: N/A`
+                      : avail > 0
+                        ? `${stock?.locationName || "CLWCA-Ecom"}: ${avail} in stock`
+                        : `${stock?.locationName || "CLWCA-Ecom"}: Out of stock (0)`;
+                  const channelBadge =
+                    stock?.onlineStorePublished === true
+                      ? `<span class="channel-badge ok">Online Store</span>`
+                      : stock?.onlineStorePublished === false
+                        ? `<span class="channel-badge muted">Not on Online Store</span>`
+                        : "";
+                  const variantsHtml =
+                    stock?.variantStocks && stock.variantStocks.length > 0
+                      ? `<div class="variant-stock-strip">
+                          ${stock.variantStocks
+                            .map((v) => {
+                              const vCls = v.available > 0 ? "in" : "out";
+                              const isOrdered =
+                                (v.sku && i.sku && v.sku === i.sku) ||
+                                (i.variantTitle && v.title === i.variantTitle);
+                              return `<span class="variant-stock-chip ${vCls}${isOrdered ? " active" : ""}" title="${escapeHtml(v.sku || v.title)}">${escapeHtml(v.title)}: <strong class="mono">${v.available}</strong></span>`;
+                            })
+                            .join("")}
+                        </div>`
+                      : "";
+
+                  return `
                 <div class="line-item-row">
-                  <div class="line-item-left">
-                    <span class="qty-badge mono">${i.quantity}&times;</span>
-                    <div class="line-item-info">
-                      <span class="line-item-title">${escapeHtml(i.title)}</span>
-                      ${i.variantTitle ? `<span class="line-item-variant">${escapeHtml(i.variantTitle)}</span>` : ""}
+                  <div class="line-item-main">
+                    <div class="line-item-left">
+                      <span class="qty-badge mono">${i.quantity}&times;</span>
+                      <div class="line-item-info">
+                        <span class="line-item-title">${escapeHtml(i.title)}</span>
+                        ${i.variantTitle ? `<span class="line-item-variant">${escapeHtml(i.variantTitle)}</span>` : ""}
+                      </div>
                     </div>
+                    ${i.sku ? `<span class="sku-tag mono">${escapeHtml(i.sku)}</span>` : ""}
                   </div>
-                  ${i.sku ? `<span class="sku-tag mono">${escapeHtml(i.sku)}</span>` : ""}
+                  ${
+                    stock
+                      ? `<div class="stock-meta-row">
+                          <span class="stock-pill ${stockCls}">${escapeHtml(stockLabel)}</span>
+                          ${channelBadge}
+                        </div>${variantsHtml}`
+                      : ""
+                  }
                 </div>
-              `,
-                )
+              `;
+                })
                 .join("")}
             </div>
+            ${
+              order.stockNotice
+                ? `<div class="stock-notice">${escapeHtml(order.stockNotice)}</div>`
+                : ""
+            }
             <div class="order-footer">
               ${
                 order.tracking.length
