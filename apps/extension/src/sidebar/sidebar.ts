@@ -85,6 +85,8 @@ class SidebarController {
   private apiSecret = "";
   private defaultZendeskCc = "mrosenberg@hawkeandco.com";
   private includeCc = true;
+  private copiedDraft = false;
+  private copyResetTimer: number | null = null;
 
   async init() {
     const stored = await chrome.storage.sync.get({
@@ -334,6 +336,7 @@ class SidebarController {
       });
 
       this.analysis = result;
+      this.liveProgressCollapsed = true;
       this.banner = { kind: "success", text: "Analysis complete. Review draft before inserting." };
       await this.persistTabStates();
       await this.refreshHealthAndMetrics();
@@ -532,6 +535,57 @@ class SidebarController {
     await this.refreshHealthAndMetrics();
   }
 
+  private syncDraftFromDom() {
+    const draftEl = document.getElementById("draft-reply") as HTMLTextAreaElement | null;
+    if (draftEl && this.analysis) {
+      this.analysis.suggestedReply = draftEl.value;
+    }
+  }
+
+  private async handleCopyDraft() {
+    const textarea = document.getElementById("draft-reply") as HTMLTextAreaElement | null;
+    const replyText = textarea?.value ?? this.analysis?.suggestedReply ?? "";
+    if (!replyText) return;
+
+    if (this.analysis) {
+      this.analysis.suggestedReply = replyText;
+      void this.persistTabStates();
+    }
+
+    await navigator.clipboard.writeText(replyText).catch(() => undefined);
+    this.copiedDraft = true;
+
+    const btn = document.getElementById("btn-copy-draft");
+    if (btn) {
+      btn.classList.add("copied");
+      btn.innerHTML = `${ICONS.check}<span>Copied</span>`;
+    }
+
+    if (this.copyResetTimer !== null) {
+      window.clearTimeout(this.copyResetTimer);
+    }
+    this.copyResetTimer = window.setTimeout(() => {
+      this.copiedDraft = false;
+      this.copyResetTimer = null;
+      const currentBtn = document.getElementById("btn-copy-draft");
+      if (currentBtn) {
+        currentBtn.classList.remove("copied");
+        currentBtn.innerHTML = `${ICONS.copy}<span>Copy</span>`;
+      }
+    }, 1800);
+  }
+
+  private formatOrderTotal(totalPrice: string | null, currencyCode: string | null): string {
+    if (!totalPrice) return "";
+    const parsed = Number(totalPrice);
+    const code = currencyCode ? ` ${currencyCode}` : "";
+    if (!Number.isNaN(parsed)) {
+      const symbol = !currencyCode || currencyCode === "USD" ? "$" : "";
+      return `${symbol}${parsed.toFixed(2)}${code}`;
+    }
+    return `${totalPrice}${code}`;
+  }
+
   private renderHealthChip(label: string, ok: boolean): string {
     return `<span class="health-chip ${ok ? "ok" : "miss"}">${ok ? ICONS.checkCircle : ICONS.xCircle}<span>${escapeHtml(label)}</span></span>`;
   }
@@ -544,7 +598,17 @@ class SidebarController {
         : this.banner.kind === "error"
           ? ICONS.xCircle
           : ICONS.helpCircle;
-    return `<div class="banner ${this.banner.kind}"><span>${icon}</span><span>${escapeHtml(this.banner.text)}</span></div>`;
+    return `
+      <div class="banner ${this.banner.kind}" role="status">
+        <div class="banner-main">
+          <span class="banner-icon">${icon}</span>
+          <span class="banner-text">${escapeHtml(this.banner.text)}</span>
+        </div>
+        <button type="button" class="banner-close" id="btn-dismiss-banner" aria-label="Dismiss notification" title="Dismiss">
+          ${ICONS.close}
+        </button>
+      </div>
+    `;
   }
 
   private renderLiveSteps(): string {
@@ -568,7 +632,7 @@ class SidebarController {
                 <div class="step-detail">${escapeHtml(s.detail)}</div>
               </div>
             </div>
-            ${s.elapsedMs !== undefined ? `<span class="step-time">${s.elapsedMs} ms</span>` : ""}
+            ${s.elapsedMs !== undefined ? `<span class="step-time mono">${s.elapsedMs} ms</span>` : ""}
           </div>
         `;
       })
@@ -576,6 +640,9 @@ class SidebarController {
 
     const doneCount = this.liveSteps.filter((s) => s.status === "done").length;
     const totalCount = this.liveSteps.length;
+    const allDone = totalCount > 0 && doneCount === totalCount;
+    const timedSteps = this.liveSteps.filter((s) => s.elapsedMs !== undefined);
+    const totalMs = timedSteps.reduce((acc, s) => acc + (s.elapsedMs ?? 0), 0);
     const isCollapsed = this.liveProgressCollapsed;
 
     return `
@@ -588,9 +655,10 @@ class SidebarController {
           aria-controls="live-steps-list"
           title="${isCollapsed ? "Expand Live Progress" : "Collapse Live Progress"}"
         >
-          <span class="section-label">${ICONS.sparkles}<span>Live Progress</span></span>
+          <span class="section-label">${ICONS.activity}<span>Live Progress</span></span>
           <span class="card-header-right">
-            <span class="pill">${doneCount}/${totalCount}</span>
+            ${timedSteps.length > 0 ? `<span class="step-total-time mono">${totalMs} ms</span>` : ""}
+            <span class="pill mono${allDone ? " resolve" : ""}">${doneCount}/${totalCount}</span>
             <span class="collapse-chevron">${ICONS.chevronDown}</span>
           </span>
         </button>
@@ -615,19 +683,48 @@ class SidebarController {
           ? "Knock Warehouse"
           : "Needs Review";
 
+    const ticketEmail =
+      this.activeTicket?.customerEmail || this.analysis?.extractedCustomerEmail || "";
+    const imageCount = this.activeTicket?.images?.length ?? 0;
+    const confidencePct =
+      this.analysis !== null ? Math.round(this.analysis.confidence * 100) : null;
+    const orderTotal = order
+      ? this.formatOrderTotal(order.totalPrice, order.currencyCode)
+      : "";
+    const fulfillmentUpper = (order?.fulfillmentStatus || "UNFULFILLED").toUpperCase();
+    const financialUpper = (order?.financialStatus || "UNKNOWN").toUpperCase();
+    const isFulfilled = fulfillmentUpper === "FULFILLED";
+    const isPaid = financialUpper === "PAID";
+
     return `
       <div class="card">
         <div class="card-header">
-          <span class="section-label">${ICONS.ticket}<span>Active Zendesk Ticket</span></span>
-          <span class="pill">${this.activeTicketId ? `#${escapeHtml(this.activeTicketId)}` : "No Ticket Open"}</span>
+          <span class="section-label">${ICONS.ticket}<span>Active Ticket</span></span>
+          <span class="pill mono ${this.activeTicketId ? "" : "pill-muted"}">${this.activeTicketId ? `#${escapeHtml(this.activeTicketId)}` : "No Ticket Open"}</span>
         </div>
         ${
           this.activeTicket?.subject
-            ? `<div class="muted" style="font-size:12px;">${escapeHtml(this.activeTicket.subject)}</div>`
-            : `<div class="muted" style="font-size:12px;">Open a ticket in Zendesk to inspect order details and generate a reply.</div>`
+            ? `<div class="ticket-subject">${escapeHtml(this.activeTicket.subject)}</div>`
+            : `<div class="ticket-empty">Open a ticket in Zendesk to inspect order details and generate a reply.</div>`
         }
-        <button class="btn btn-primary" id="btn-analyze" ${this.loading ? "disabled" : ""}>
-          ${ICONS.sparkles}
+        ${
+          ticketEmail || imageCount > 0
+            ? `<div class="meta-badges">
+                ${
+                  ticketEmail
+                    ? `<span class="meta-badge" title="${escapeHtml(ticketEmail)}">${ICONS.user}<span>${escapeHtml(ticketEmail)}</span></span>`
+                    : ""
+                }
+                ${
+                  imageCount > 0
+                    ? `<span class="meta-badge meta-badge-accent">${ICONS.image}<span>${imageCount} ${imageCount === 1 ? "image" : "images"}</span></span>`
+                    : ""
+                }
+              </div>`
+            : ""
+        }
+        <button class="btn ${this.analysis ? "btn-secondary" : "btn-primary"}" id="btn-analyze" ${this.loading ? "disabled" : ""}>
+          ${this.loading ? ICONS.loader : ICONS.sparkles}
           <span>${this.loading ? "Analyzing..." : this.analysis ? "Re-Analyze Ticket" : "Analyze Ticket & Check Shopify"}</span>
         </button>
       </div>
@@ -642,17 +739,26 @@ class SidebarController {
         <div class="card">
           <div class="card-header">
             <span class="section-label">${ICONS.sparkles}<span>AI Triage</span></span>
-            <span class="pill ${escapeHtml(this.analysis.decision)}">${decisionIcon}<span>${decisionLabel}</span></span>
+            <div class="header-badges">
+              <span class="pill ${escapeHtml(this.analysis.decision)}">${decisionIcon}<span>${decisionLabel}</span></span>
+              ${confidencePct !== null ? `<span class="pill pill-confidence mono">${confidencePct}%</span>` : ""}
+            </div>
           </div>
-          <div>${escapeHtml(this.analysis.summary)}</div>
+          <div class="triage-summary">${escapeHtml(this.analysis.summary)}</div>
           ${
-            this.analysis.notionTrackerUrl
-              ? `<a class="link" href="${escapeHtml(this.analysis.notionTrackerUrl)}" target="_blank"><span>Open in Notion Followup Tracker</span>${ICONS.externalLink}</a>`
-              : ""
-          }
-          ${
-            this.analysis.notionAnalysisUrl
-              ? `<a class="link" href="${escapeHtml(this.analysis.notionAnalysisUrl)}" target="_blank"><span>Open Timestamped Analysis Log</span>${ICONS.externalLink}</a>`
+            this.analysis.notionTrackerUrl || this.analysis.notionAnalysisUrl
+              ? `<div class="link-chips">
+                  ${
+                    this.analysis.notionTrackerUrl
+                      ? `<a class="link-chip" href="${escapeHtml(this.analysis.notionTrackerUrl)}" target="_blank">${ICONS.fileText}<span>Followup Tracker</span>${ICONS.externalLink}</a>`
+                      : ""
+                  }
+                  ${
+                    this.analysis.notionAnalysisUrl
+                      ? `<a class="link-chip" href="${escapeHtml(this.analysis.notionAnalysisUrl)}" target="_blank">${ICONS.fileText}<span>Analysis Log</span>${ICONS.externalLink}</a>`
+                      : ""
+                  }
+                </div>`
               : ""
           }
         </div>
@@ -660,32 +766,64 @@ class SidebarController {
         <div class="card">
           <div class="card-header">
             <span class="section-label">${ICONS.package}<span>Shopify Order</span></span>
-            ${order ? `<span class="pill">${escapeHtml(order.name)}</span>` : ""}
+            ${
+              order
+                ? `<div class="header-badges">
+                    <span class="pill mono">${escapeHtml(order.name)}</span>
+                    ${orderTotal ? `<span class="pill pill-price mono">${escapeHtml(orderTotal)}</span>` : ""}
+                  </div>`
+                : ""
+            }
           </div>
           ${
             order
               ? `
-            <div><strong>${escapeHtml(order.fulfillmentStatus || "UNFULFILLED")}</strong> &middot; ${escapeHtml(order.financialStatus || "UNKNOWN")}</div>
-            <div class="muted">${escapeHtml(order.customerName || "Customer")} (${escapeHtml(order.email || "No email")})</div>
-            <div>${order.lineItems.map((i) => `${i.quantity}x ${escapeHtml(i.title)}`).join(", ")}</div>
-            ${
-              order.tracking.length
-                ? `<div>Tracking: ${order.tracking
-                    .map((t) =>
-                      t.url
-                        ? `<a class="link" href="${escapeHtml(t.url)}" target="_blank"><span>${escapeHtml(t.number || "Track")}</span>${ICONS.externalLink}</a>`
-                        : escapeHtml(t.number || ""),
-                    )
-                    .join(", ")}</div>`
-                : `<div class="muted">No tracking number yet</div>`
-            }
-            ${
-              order.adminUrl
-                ? `<a class="link" href="${escapeHtml(order.adminUrl)}" target="_blank"><span>Open in Shopify Admin</span>${ICONS.externalLink}</a>`
-                : ""
-            }
+            <div class="status-pills">
+              <span class="status-tag ${isFulfilled ? "ok" : "warn"}">${escapeHtml(fulfillmentUpper)}</span>
+              <span class="status-tag ${isPaid ? "ok" : ""}">${escapeHtml(financialUpper)}</span>
+            </div>
+            <div class="order-customer">
+              <div class="order-customer-name">${escapeHtml(order.customerName || "Customer")}</div>
+              <div class="order-customer-sub">${escapeHtml(order.email || "No email")}${order.shippingSummary ? ` &middot; ${escapeHtml(order.shippingSummary)}` : ""}</div>
+            </div>
+            <div class="line-items">
+              ${order.lineItems
+                .map(
+                  (i) => `
+                <div class="line-item-row">
+                  <div class="line-item-left">
+                    <span class="qty-badge mono">${i.quantity}&times;</span>
+                    <div class="line-item-info">
+                      <span class="line-item-title">${escapeHtml(i.title)}</span>
+                      ${i.variantTitle ? `<span class="line-item-variant">${escapeHtml(i.variantTitle)}</span>` : ""}
+                    </div>
+                  </div>
+                  ${i.sku ? `<span class="sku-tag mono">${escapeHtml(i.sku)}</span>` : ""}
+                </div>
+              `,
+                )
+                .join("")}
+            </div>
+            <div class="order-footer">
+              ${
+                order.tracking.length
+                  ? `<div class="link-chips">${order.tracking
+                      .map((t) =>
+                        t.url
+                          ? `<a class="link-chip mono" href="${escapeHtml(t.url)}" target="_blank">${ICONS.truck}<span>${escapeHtml(t.number || "Track")}</span>${ICONS.externalLink}</a>`
+                          : `<span class="meta-badge mono">${ICONS.truck}<span>${escapeHtml(t.number || "Tracking")}</span></span>`,
+                      )
+                      .join("")}</div>`
+                  : `<span class="muted" style="font-size:11.5px;">No tracking number yet</span>`
+              }
+              ${
+                order.adminUrl
+                  ? `<a class="link-chip" href="${escapeHtml(order.adminUrl)}" target="_blank"><span>Shopify Admin</span>${ICONS.externalLink}</a>`
+                  : ""
+              }
+            </div>
           `
-              : `<div class="muted">No matching Shopify order found (Order: ${escapeHtml(this.analysis.extractedOrderNumber || "none")}, Email: ${escapeHtml(this.analysis.extractedCustomerEmail || "none")})</div>`
+              : `<div class="muted" style="font-size:12px;">No matching Shopify order found (Order: <span class="mono">${escapeHtml(this.analysis.extractedOrderNumber || "none")}</span>, Email: ${escapeHtml(this.analysis.extractedCustomerEmail || "none")})</div>`
           }
         </div>
 
@@ -695,17 +833,24 @@ class SidebarController {
           <div class="card">
             <div class="card-header">
               <span class="section-label">${ICONS.alertTriangle}<span>Detected Issue</span></span>
-              <span class="pill">${escapeHtml(this.analysis.issue.priority)} Priority</span>
+              <div class="header-badges">
+                <span class="category-tag">${escapeHtml(this.analysis.issue.category)}</span>
+                <span class="pill priority-${escapeHtml(this.analysis.issue.priority.toLowerCase())}">${escapeHtml(this.analysis.issue.priority)} Priority</span>
+              </div>
             </div>
-            <div><strong>${escapeHtml(this.analysis.issue.category)}:</strong> ${escapeHtml(this.analysis.issue.reason)}</div>
+            <div class="issue-reason">${escapeHtml(this.analysis.issue.reason)}</div>
           </div>
         `
             : ""
         }
 
-        <div class="card">
+        <div class="card card-hero">
           <div class="card-header">
-            <span class="section-label">${ICONS.clipboard}<span>Draft Reply (Assist Mode)</span></span>
+            <span class="section-label">${ICONS.clipboard}<span>Draft Reply</span></span>
+            <button type="button" class="copy-btn${this.copiedDraft ? " copied" : ""}" id="btn-copy-draft" title="Copy draft to clipboard">
+              ${this.copiedDraft ? ICONS.check : ICONS.copy}
+              <span>${this.copiedDraft ? "Copied" : "Copy"}</span>
+            </button>
           </div>
           <textarea id="draft-reply">${escapeHtml(this.analysis.suggestedReply)}</textarea>
           ${
@@ -717,10 +862,11 @@ class SidebarController {
               : ""
           }
           <div class="row">
-            <button class="btn btn-secondary" id="btn-insert">${ICONS.clipboard}<span>Insert Draft</span></button>
+            <button class="btn btn-primary" id="btn-insert">${ICONS.clipboard}<span>Insert Draft</span></button>
             <button class="btn btn-success" id="btn-resolved" ${this.loading ? "disabled" : ""}>${ICONS.checkCircle}<span>Mark Resolved</span></button>
           </div>
-          <button class="btn btn-danger" id="btn-warehouse" ${this.loading ? "disabled" : ""}>
+          <div class="action-divider"></div>
+          <button class="btn btn-danger-outline" id="btn-warehouse" ${this.loading ? "disabled" : ""}>
             ${ICONS.truck}
             <span>Knock Warehouse & Log to Notion</span>
           </button>
@@ -738,24 +884,34 @@ class SidebarController {
       <div class="card">
         <div class="card-header">
           <span class="section-label">${ICONS.calendar}<span>Today's Activity</span></span>
-          <span class="pill">${escapeHtml(m?.date ?? "Offline")}</span>
+          <span class="pill mono ${m ? "" : "pill-muted"}">${escapeHtml(m?.date ?? "Offline")}</span>
         </div>
         <div class="metrics-grid">
-          <div class="metric-box">
+          <div class="metric-box accent-blue">
             <span class="metric-title">${ICONS.ticket}<span>Tickets</span></span>
-            <span class="metric-val">${m ? m.ticketsAnalyzed : "-"}</span>
+            <span class="metric-val tabular">${m ? m.ticketsAnalyzed : "-"}</span>
           </div>
-          <div class="metric-box">
+          <div class="metric-box accent-emerald">
             <span class="metric-title">${ICONS.checkCircle}<span>Resolved</span></span>
-            <span class="metric-val">${m ? m.autoDraftedResolved : "-"}</span>
+            <span class="metric-val tabular">${m ? m.autoDraftedResolved : "-"}</span>
           </div>
-          <div class="metric-box">
+          <div class="metric-box accent-rose">
             <span class="metric-title">${ICONS.truck}<span>Warehouse</span></span>
-            <span class="metric-val">${m ? m.warehouseKnocked : "-"}</span>
+            <span class="metric-val tabular">${m ? m.warehouseKnocked : "-"}</span>
           </div>
-          <div class="metric-box">
+          <div class="metric-box accent-amber">
             <span class="metric-title">${ICONS.listTodo}<span>Todos</span></span>
-            <span class="metric-val">${m ? m.todosCreated : "-"}</span>
+            <span class="metric-val tabular">${m ? m.todosCreated : "-"}</span>
+          </div>
+        </div>
+        <div class="metrics-summary-strip">
+          <div class="summary-stat">
+            <span class="summary-stat-label">Emails Scanned</span>
+            <span class="summary-stat-val tabular">${m ? m.emailsScanned : "-"}</span>
+          </div>
+          <div class="summary-stat">
+            <span class="summary-stat-label">Issues Logged</span>
+            <span class="summary-stat-val tabular">${m ? m.issuesLogged : "-"}</span>
           </div>
         </div>
       </div>
@@ -764,14 +920,21 @@ class SidebarController {
         <div class="card-header">
           <span class="section-label">${ICONS.mail}<span>Email & Notion Sync</span></span>
         </div>
-        <button class="btn btn-primary" id="btn-sync-todos" ${this.loading ? "disabled" : ""}>
-          ${ICONS.mail}
-          <span>Sync Unread Emails to Notion Todos</span>
-        </button>
-        <button class="btn btn-secondary" id="btn-sync-daily" ${this.loading ? "disabled" : ""}>
-          ${ICONS.calendar}
-          <span>Save Today's Record to Notion</span>
-        </button>
+        <div class="action-block">
+          <div class="action-desc">Scan unread inbox messages and create prioritized Notion todos.</div>
+          <button class="btn btn-primary" id="btn-sync-todos" ${this.loading ? "disabled" : ""}>
+            ${ICONS.mail}
+            <span>Sync Unread Emails to Notion Todos</span>
+          </button>
+        </div>
+        <div class="action-divider"></div>
+        <div class="action-block">
+          <div class="action-desc">Push today's support metrics and issue totals to your Notion daily log.</div>
+          <button class="btn btn-secondary" id="btn-sync-daily" ${this.loading ? "disabled" : ""}>
+            ${ICONS.calendar}
+            <span>Save Today's Record to Notion</span>
+          </button>
+        </div>
       </div>
     `;
   }
@@ -783,16 +946,16 @@ class SidebarController {
         <div class="card-header">
           <span class="section-label">${ICONS.settings}<span>Backend Connection</span></span>
         </div>
-        <label>
-          Backend URL
-          <input id="cfg-url" type="text" value="${escapeHtml(this.backendUrl)}" />
+        <label class="field-label">
+          <span>Backend URL</span>
+          <input id="cfg-url" class="mono" type="text" value="${escapeHtml(this.backendUrl)}" />
         </label>
-        <label>
-          API Secret (optional)
+        <label class="field-label">
+          <span>API Secret <span class="field-hint">(optional)</span></span>
           <input id="cfg-secret" type="password" value="${escapeHtml(this.apiSecret)}" placeholder="Leave blank if unset" />
         </label>
-        <label>
-          Default Zendesk CC
+        <label class="field-label">
+          <span>Default Zendesk CC</span>
           <input id="cfg-cc" type="email" value="${escapeHtml(this.defaultZendeskCc)}" placeholder="mrosenberg@hawkeandco.com" />
         </label>
         <button class="btn btn-primary" id="btn-save">
@@ -803,9 +966,9 @@ class SidebarController {
 
       <div class="card">
         <div class="card-header">
-          <span class="section-label">${ICONS.ticket}<span>Zendesk DOM Diagnostics</span></span>
+          <span class="section-label">${ICONS.terminal}<span>Zendesk DOM Diagnostics</span></span>
         </div>
-        <div class="muted" style="font-size:12px;">
+        <div class="action-desc">
           Captures the active Zendesk ticket DOM layout so selectors can be tuned precisely for your workspace.
         </div>
         <button class="btn btn-secondary" id="btn-capture-dom" ${this.loading ? "disabled" : ""}>
@@ -814,6 +977,20 @@ class SidebarController {
         </button>
       </div>
     `;
+  }
+
+  private renderConnectionPill(): string {
+    if (!this.health) {
+      return `<span class="conn-pill offline"><span class="status-dot"></span><span>Offline</span></span>`;
+    }
+    const readyCount = [
+      this.health.nvidiaConfigured,
+      this.health.shopifyConfigured,
+      this.health.notionConfigured,
+      this.health.emailConfigured,
+    ].filter(Boolean).length;
+    const cls = readyCount === 4 ? "ok" : "partial";
+    return `<span class="conn-pill ${cls} tabular"><span class="status-dot"></span><span>${readyCount}/4 Ready</span></span>`;
   }
 
   private render() {
@@ -830,11 +1007,14 @@ class SidebarController {
         <div class="brand-row">
           <div class="brand">
             <span class="brand-icon">${ICONS.headset}</span>
-            <span>ExpressSupports AI</span>
+            <span class="brand-title">ExpressSupports AI</span>
           </div>
-          <button class="icon-btn" id="btn-refresh" title="Refresh status and ticket">
-            ${ICONS.refresh}
-          </button>
+          <div class="brand-actions">
+            ${this.renderConnectionPill()}
+            <button class="icon-btn" id="btn-refresh" title="Refresh status and ticket" aria-label="Refresh status and ticket">
+              ${ICONS.refresh}
+            </button>
+          </div>
         </div>
 
         <div class="health-strip">
@@ -846,18 +1026,18 @@ class SidebarController {
                   ${this.renderHealthChip("Notion", this.health.notionConfigured)}
                   ${this.renderHealthChip(this.health.emailProvider.toUpperCase(), this.health.emailConfigured)}
                 </div>`
-              : `<span class="health-chip miss">${ICONS.xCircle}<span>Backend offline (${escapeHtml(this.healthError || "Start server")})</span></span>`
+              : `<span class="health-offline">${ICONS.xCircle}<span>Backend offline (${escapeHtml(this.healthError || "Start server")})</span></span>`
           }
         </div>
 
-        <nav class="tabs">
-          <button class="tab-btn ${this.activeView === "ticket" ? "active" : ""}" data-tab="ticket">
+        <nav class="tabs" role="tablist">
+          <button class="tab-btn ${this.activeView === "ticket" ? "active" : ""}" data-tab="ticket" role="tab" aria-selected="${this.activeView === "ticket"}">
             ${ICONS.ticket}<span>Ticket</span>
           </button>
-          <button class="tab-btn ${this.activeView === "ops" ? "active" : ""}" data-tab="ops">
+          <button class="tab-btn ${this.activeView === "ops" ? "active" : ""}" data-tab="ops" role="tab" aria-selected="${this.activeView === "ops"}">
             ${ICONS.listTodo}<span>Daily & Mail</span>
           </button>
-          <button class="tab-btn ${this.activeView === "settings" ? "active" : ""}" data-tab="settings">
+          <button class="tab-btn ${this.activeView === "settings" ? "active" : ""}" data-tab="settings" role="tab" aria-selected="${this.activeView === "settings"}">
             ${ICONS.settings}<span>Settings</span>
           </button>
         </nav>
@@ -870,23 +1050,29 @@ class SidebarController {
 
     this.root.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        this.syncDraftFromDom();
         this.activeView = btn.dataset.tab as ActiveTabView;
         this.render();
       });
     });
 
     document.getElementById("btn-refresh")?.addEventListener("click", () => {
+      this.syncDraftFromDom();
       void Promise.all([this.refreshHealthAndMetrics(), this.refreshActiveTicket()]);
     });
+    document.getElementById("btn-dismiss-banner")?.addEventListener("click", () => {
+      this.syncDraftFromDom();
+      this.banner = null;
+      void this.persistTabStates();
+      this.render();
+    });
     document.getElementById("btn-toggle-live-progress")?.addEventListener("click", () => {
-      const draftEl = document.getElementById("draft-reply") as HTMLTextAreaElement | null;
-      if (draftEl && this.analysis) {
-        this.analysis.suggestedReply = draftEl.value;
-      }
+      this.syncDraftFromDom();
       this.liveProgressCollapsed = !this.liveProgressCollapsed;
       this.render();
     });
     document.getElementById("btn-analyze")?.addEventListener("click", () => void this.handleAnalyze());
+    document.getElementById("btn-copy-draft")?.addEventListener("click", () => void this.handleCopyDraft());
     document.getElementById("btn-insert")?.addEventListener("click", () => void this.handleInsertDraft());
     document.getElementById("chk-include-cc")?.addEventListener("change", (e) => {
       this.includeCc = (e.target as HTMLInputElement).checked;
@@ -896,6 +1082,7 @@ class SidebarController {
         this.analysis.suggestedReply = (e.target as HTMLTextAreaElement).value;
         void this.persistTabStates();
       }
+      this.autoSizeDraftTextarea();
     });
     document.getElementById("btn-resolved")?.addEventListener("click", () => void this.handleExecute("mark_resolved"));
     document.getElementById("btn-warehouse")?.addEventListener("click", () => void this.handleExecute("knock_warehouse"));
@@ -903,7 +1090,15 @@ class SidebarController {
     document.getElementById("btn-sync-daily")?.addEventListener("click", () => void this.handleSyncDailyRecord());
     document.getElementById("btn-save")?.addEventListener("click", () => void this.handleSaveSettings());
     document.getElementById("btn-capture-dom")?.addEventListener("click", () => void this.handleCaptureDom());
+    this.autoSizeDraftTextarea();
     window.scrollTo(0, prevScrollY);
+  }
+
+  private autoSizeDraftTextarea() {
+    const el = document.getElementById("draft-reply") as HTMLTextAreaElement | null;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(Math.max(el.scrollHeight + 2, 184), 320)}px`;
   }
 }
 
