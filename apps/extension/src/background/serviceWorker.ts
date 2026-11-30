@@ -110,6 +110,390 @@ async function sendToActiveTab<T>(message: unknown): Promise<T> {
   });
 }
 
+/**
+ * Runs directly inside Zendesk's MAIN page world so CKEditor 5, ProseMirror,
+ * ClipboardEvent paste, and React native input setters work natively.
+ */
+async function mainWorldInsertDraftAndCc(
+  replyText: string,
+  ccEmail: string,
+): Promise<{
+  isZendesk: boolean;
+  inserted: boolean;
+  ccAdded: boolean;
+  ccStatus: string;
+  method?: string;
+  reason?: string;
+}> {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  const isVisible = (el: Element | null): el is HTMLElement => {
+    if (!el || !(el instanceof HTMLElement)) return false;
+    if (el.closest('[aria-hidden="true"]')) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+
+  const ticketMatch = window.location.href.match(/\/agent\/tickets\/(\d+)/i);
+  const ticketId = ticketMatch ? ticketMatch[1] : null;
+  const workspaceCandidates = [
+    ...(ticketId
+      ? Array.from(document.querySelectorAll(`[data-ticket-id="${ticketId}"]`))
+      : []),
+    ...Array.from(document.querySelectorAll('[data-test-id="ticket-pane"]')),
+    ...Array.from(document.querySelectorAll('[data-test-id="workspace"]')),
+    ...Array.from(document.querySelectorAll('main, [role="main"]')),
+  ];
+  const root =
+    (workspaceCandidates.find(isVisible) as HTMLElement | undefined) ??
+    document.body;
+
+  const findEditor = (): HTMLElement | HTMLTextAreaElement | null => {
+    const selectors = [
+      '[data-test-id="omnichannel-composer"] [contenteditable="true"]',
+      '[data-test-id="omni-composer"] [contenteditable="true"]',
+      '[data-test-id*="composer"] [contenteditable="true"]',
+      '.ck-editor__editable[contenteditable="true"]',
+      '.ProseMirror[contenteditable="true"]',
+      '[role="textbox"][contenteditable="true"]',
+      'textarea[data-test-id="omnichannel-composer-textarea"]',
+      'textarea[data-test-id*="composer"]',
+      'textarea[aria-label*="reply" i]',
+    ];
+    for (const scope of [root, document.body]) {
+      for (const sel of selectors) {
+        const hit = Array.from(scope.querySelectorAll(sel)).find(
+          (el) => !el.closest("#express-supports-sidebar-launcher") && isVisible(el),
+        );
+        if (hit) return hit as HTMLElement | HTMLTextAreaElement;
+      }
+      const broad = Array.from(
+        scope.querySelectorAll<HTMLElement>('[contenteditable="true"]'),
+      ).find((el) => {
+        if (el.closest("#express-supports-sidebar-launcher") || !isVisible(el)) {
+          return false;
+        }
+        const rect = el.getBoundingClientRect();
+        return rect.height >= 40 && rect.width >= 150;
+      });
+      if (broad) return broad;
+    }
+    return null;
+  };
+
+  let editor = findEditor();
+  if (!editor) {
+    const triggerSelectors = [
+      '[data-test-id="omni-composer-reply-button"]',
+      '[data-test-id="omnichannel-composer-trigger"]',
+      'button[aria-label*="Public reply" i]',
+    ];
+    for (const sel of triggerSelectors) {
+      const btn = root.querySelector<HTMLElement>(sel);
+      if (btn && isVisible(btn)) {
+        btn.click();
+        await sleep(250);
+        editor = findEditor();
+        break;
+      }
+    }
+  }
+
+  let inserted = false;
+  let method = "";
+  let reason = "";
+
+  if (!editor) {
+    reason = "No visible Zendesk reply editor found.";
+  } else if (editor instanceof HTMLTextAreaElement) {
+    editor.focus();
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )?.set;
+    if (setter) setter.call(editor, replyText);
+    else editor.value = replyText;
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+    editor.dispatchEvent(new Event("change", { bubbles: true }));
+    inserted = true;
+    method = "textarea";
+  } else {
+    editor.scrollIntoView({ block: "nearest" });
+    editor.focus();
+
+    const escapeHtml = (s: string) =>
+      s
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    const htmlBody = replyText
+      .split(/\n{2,}/)
+      .map((p) => `<p>${escapeHtml(p).replace(/\n/g, "<br>")}</p>`)
+      .join("");
+
+    // 1) Try native CKEditor 5 instance (Zendesk Agent Workspace)
+    const anyEditor = editor as unknown as {
+      ckeditorInstance?: {
+        setData?: (d: string) => void;
+        getData?: () => string;
+        model?: {
+          change: (cb: (writer: unknown) => void) => void;
+          insertContent: (content: unknown, sel?: unknown) => void;
+          document: { selection: unknown };
+        };
+        data?: {
+          processor: { toView: (html: string) => unknown };
+          toModel: (view: unknown) => unknown;
+        };
+      };
+    };
+    const ckParent = editor.closest(".ck-editor") as unknown as {
+      ckeditorInstance?: typeof anyEditor.ckeditorInstance;
+    } | null;
+    const ck = anyEditor.ckeditorInstance ?? ckParent?.ckeditorInstance;
+
+    if (ck) {
+      try {
+        if (ck.model && ck.data) {
+          ck.model.change(() => {
+            const viewFrag = ck.data!.processor.toView(htmlBody);
+            const modelFrag = ck.data!.toModel(viewFrag);
+            ck.model!.insertContent(modelFrag, ck.model!.document.selection);
+          });
+          inserted = true;
+          method = "ckeditor-model";
+        } else if (typeof ck.setData === "function") {
+          const existing = ck.getData?.() ?? "";
+          ck.setData(existing ? `${htmlBody}${existing}` : htmlBody);
+          inserted = true;
+          method = "ckeditor-setData";
+        }
+      } catch {
+        // fall through to paste/execCommand
+      }
+    }
+
+    // 2) Try MAIN-world ClipboardEvent("paste") (ProseMirror / CKEditor / Slate listen to this!)
+    if (!inserted) {
+      try {
+        const dt = new DataTransfer();
+        dt.setData("text/plain", replyText);
+        dt.setData("text/html", htmlBody);
+        const pasteEv = new ClipboardEvent("paste", {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: dt,
+        });
+        const beforeText = editor.innerText.trim();
+        editor.dispatchEvent(pasteEv);
+        await sleep(60);
+        if (
+          editor.innerText.trim().length > beforeText.length ||
+          editor.innerText.includes(replyText.slice(0, 20))
+        ) {
+          inserted = true;
+          method = "clipboard-paste";
+        }
+      } catch {
+        // fall through
+      }
+    }
+
+    // 3) Try document.execCommand("insertText")
+    if (!inserted) {
+      try {
+        const sel = window.getSelection();
+        if (sel) {
+          const range = document.createRange();
+          range.selectNodeContents(editor);
+          range.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        const ok = document.execCommand("insertText", false, replyText);
+        if (ok && editor.innerText.includes(replyText.slice(0, 20))) {
+          inserted = true;
+          method = "execCommand";
+        }
+      } catch {
+        // fall through
+      }
+    }
+
+    // 4) Last-resort paragraph DOM write + beforeinput/input
+    if (!inserted) {
+      editor.innerHTML = htmlBody + (editor.innerHTML || "");
+      editor.dispatchEvent(
+        new InputEvent("beforeinput", {
+          bubbles: true,
+          cancelable: true,
+          inputType: "insertText",
+          data: replyText,
+        }),
+      );
+      editor.dispatchEvent(
+        new InputEvent("input", {
+          bubbles: true,
+          inputType: "insertText",
+          data: replyText,
+        }),
+      );
+      inserted = editor.innerText.includes(replyText.slice(0, 20));
+      method = inserted ? "dom-fallback" : "";
+      if (!inserted) reason = "Editor did not accept inserted text.";
+    }
+  }
+
+  // Handle optional CC insertion
+  let ccAdded = false;
+  let ccStatus = "skipped";
+  const targetCc = ccEmail.trim();
+
+  if (targetCc) {
+    const existingCcMatch = Array.from(
+      root.querySelectorAll(
+        '[data-test-id*="cc"], [data-test-id*="collaborator"], [aria-label*="CC" i]',
+      ),
+    ).some((el) =>
+      (el.textContent || "").toLowerCase().includes(targetCc.toLowerCase()),
+    );
+
+    if (existingCcMatch) {
+      ccAdded = true;
+      ccStatus = `CC ${targetCc} already present`;
+    } else {
+      const findCcInput = (): HTMLInputElement | null => {
+        const ccInputSelectors = [
+          'input[data-test-id*="cc"]',
+          '[data-test-id*="cc"] input',
+          '[data-test-id*="collaborator"] input',
+          'input[aria-label*="CC" i]',
+          'input[placeholder*="CC" i]',
+        ];
+        for (const scope of [root, document.body]) {
+          for (const sel of ccInputSelectors) {
+            const hit = Array.from(scope.querySelectorAll<HTMLInputElement>(sel)).find(
+              isVisible,
+            );
+            if (hit) return hit;
+          }
+        }
+        return null;
+      };
+
+      let ccInput = findCcInput();
+      if (!ccInput) {
+        const ccBtnSelectors = [
+          '[data-test-id="omni-composer-cc-button"]',
+          '[data-test-id*="cc-button"]',
+          'button[aria-label*="CC" i]',
+        ];
+        let ccBtn: HTMLElement | null = null;
+        for (const sel of ccBtnSelectors) {
+          const hit = Array.from(root.querySelectorAll<HTMLElement>(sel)).find(isVisible);
+          if (hit) {
+            ccBtn = hit;
+            break;
+          }
+        }
+        if (!ccBtn) {
+          ccBtn =
+            Array.from(root.querySelectorAll<HTMLElement>("button")).find(
+              (b) => isVisible(b) && /^cc$/i.test((b.innerText || "").trim()),
+            ) ?? null;
+        }
+        if (ccBtn) {
+          ccBtn.click();
+          await sleep(250);
+          ccInput = findCcInput();
+        }
+      }
+
+      if (!ccInput) {
+        ccStatus = "CC input field not found in Zendesk";
+      } else {
+        ccInput.focus();
+        const setter = Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          "value",
+        )?.set;
+        if (setter) setter.call(ccInput, targetCc);
+        else ccInput.value = targetCc;
+        ccInput.dispatchEvent(new Event("input", { bubbles: true }));
+        ccInput.dispatchEvent(new Event("change", { bubbles: true }));
+        await sleep(300);
+
+        const option = Array.from(
+          document.querySelectorAll<HTMLElement>('[role="option"], [role="menuitem"]'),
+        ).find(
+          (el) =>
+            isVisible(el) &&
+            (el.innerText || "").toLowerCase().includes(targetCc.toLowerCase()),
+        );
+
+        if (option) {
+          option.click();
+          ccAdded = true;
+          ccStatus = `Added CC ${targetCc}`;
+        } else {
+          ccInput.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "Enter",
+              code: "Enter",
+              keyCode: 13,
+              bubbles: true,
+            }),
+          );
+          ccInput.dispatchEvent(
+            new KeyboardEvent("keyup", {
+              key: "Enter",
+              code: "Enter",
+              keyCode: 13,
+              bubbles: true,
+            }),
+          );
+          ccAdded = true;
+          ccStatus = `Added CC ${targetCc}`;
+        }
+      }
+    }
+  }
+
+  return { isZendesk: true, inserted, ccAdded, ccStatus, method, reason };
+}
+
+async function insertDraftInMainWorld(replyText: string, ccEmail: string) {
+  const tab = await queryActiveTab();
+  if (!tab.id || !isZendeskUrl(tab.url)) {
+    return {
+      isZendesk: false,
+      inserted: false,
+      ccAdded: false,
+      ccStatus: "skipped",
+      reason: "Switch to your Zendesk ticket tab first.",
+    };
+  }
+
+  const results = await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    world: "MAIN",
+    func: mainWorldInsertDraftAndCc,
+    args: [replyText, ccEmail],
+  });
+
+  return (
+    results[0]?.result ?? {
+      isZendesk: true,
+      inserted: false,
+      ccAdded: false,
+      ccStatus: "skipped",
+      reason: "Script did not return a result.",
+    }
+  );
+}
+
 type RuntimeMessage =
   | { type: "ANALYZE_TICKET"; payload: unknown }
   | { type: "EXECUTE_ACTION"; payload: unknown }
@@ -118,7 +502,7 @@ type RuntimeMessage =
   | { type: "GET_TODAY_METRICS" }
   | { type: "HEALTH_CHECK" }
   | { type: "GET_ACTIVE_TICKET" }
-  | { type: "INSERT_DRAFT_ACTIVE_TAB"; replyText: string }
+  | { type: "INSERT_DRAFT_ACTIVE_TAB"; replyText: string; ccEmail?: string }
   | { type: "CAPTURE_ZENDESK_DOM" }
   | { type: "OPEN_SIDE_PANEL" }
   | { type: "TICKET_URL_CHANGED"; ticketId: string | null };
@@ -146,10 +530,10 @@ chrome.runtime.onMessage.addListener(
         case "GET_ACTIVE_TICKET":
           return sendToActiveTab({ type: "EXTRACT_TICKET" });
         case "INSERT_DRAFT_ACTIVE_TAB":
-          return sendToActiveTab({
-            type: "INSERT_DRAFT",
-            replyText: message.replyText,
-          });
+          return insertDraftInMainWorld(
+            message.replyText,
+            message.ccEmail ?? "",
+          );
         case "CAPTURE_ZENDESK_DOM": {
           const snapshot = await sendToActiveTab({
             type: "CAPTURE_DOM_SNAPSHOT",

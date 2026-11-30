@@ -83,14 +83,20 @@ class SidebarController {
   private tabStates = new Map<number, TabSessionState>();
   private backendUrl = "http://127.0.0.1:4000";
   private apiSecret = "";
+  private defaultZendeskCc = "mrosenberg@hawkeandco.com";
+  private includeCc = true;
 
   async init() {
     const stored = await chrome.storage.sync.get({
       backendUrl: "http://127.0.0.1:4000",
       apiSecret: "",
+      defaultZendeskCc: "mrosenberg@hawkeandco.com",
     });
     this.backendUrl = String(stored.backendUrl || "http://127.0.0.1:4000");
     this.apiSecret = String(stored.apiSecret || "");
+    this.defaultZendeskCc = String(
+      stored.defaultZendeskCc ?? "mrosenberg@hawkeandco.com",
+    );
 
     try {
       const sessionData = await chrome.storage.session.get(SESSION_STORAGE_KEY);
@@ -362,13 +368,24 @@ class SidebarController {
       const res = await sendBg<{
         isZendesk?: boolean;
         inserted?: boolean;
+        ccAdded?: boolean;
+        ccStatus?: string;
+        method?: string;
         reason?: string;
       }>({
         type: "INSERT_DRAFT_ACTIVE_TAB",
         replyText,
+        ccEmail: this.includeCc ? this.defaultZendeskCc : "",
       });
       if (res.inserted) {
-        this.banner = { kind: "success", text: "Draft inserted into Zendesk composer. Review and click Submit." };
+        const ccNote =
+          this.includeCc && this.defaultZendeskCc
+            ? ` • ${res.ccStatus || "CC checked"}`
+            : "";
+        this.banner = {
+          kind: "success",
+          text: `Draft inserted (${res.method || "ok"})${ccNote}. Review and click Submit.`,
+        };
       } else {
         await navigator.clipboard.writeText(replyText).catch(() => undefined);
         this.banner = {
@@ -501,12 +518,15 @@ class SidebarController {
   private async handleSaveSettings() {
     const urlInput = document.getElementById("cfg-url") as HTMLInputElement | null;
     const secretInput = document.getElementById("cfg-secret") as HTMLInputElement | null;
+    const ccInput = document.getElementById("cfg-cc") as HTMLInputElement | null;
     this.backendUrl = urlInput?.value.trim() || "http://127.0.0.1:4000";
     this.apiSecret = secretInput?.value.trim() || "";
+    this.defaultZendeskCc = ccInput?.value.trim() || "";
 
     await chrome.storage.sync.set({
       backendUrl: this.backendUrl,
       apiSecret: this.apiSecret,
+      defaultZendeskCc: this.defaultZendeskCc,
     });
     this.banner = { kind: "success", text: "Settings saved." };
     await this.refreshHealthAndMetrics();
@@ -688,6 +708,14 @@ class SidebarController {
             <span class="section-label">${ICONS.clipboard}<span>Draft Reply (Assist Mode)</span></span>
           </div>
           <textarea id="draft-reply">${escapeHtml(this.analysis.suggestedReply)}</textarea>
+          ${
+            this.defaultZendeskCc
+              ? `<label class="cc-toggle">
+                  <input type="checkbox" id="chk-include-cc" ${this.includeCc ? "checked" : ""} />
+                  <span>Add Zendesk CC: <strong>${escapeHtml(this.defaultZendeskCc)}</strong></span>
+                </label>`
+              : ""
+          }
           <div class="row">
             <button class="btn btn-secondary" id="btn-insert">${ICONS.clipboard}<span>Insert Draft</span></button>
             <button class="btn btn-success" id="btn-resolved" ${this.loading ? "disabled" : ""}>${ICONS.checkCircle}<span>Mark Resolved</span></button>
@@ -763,6 +791,10 @@ class SidebarController {
           API Secret (optional)
           <input id="cfg-secret" type="password" value="${escapeHtml(this.apiSecret)}" placeholder="Leave blank if unset" />
         </label>
+        <label>
+          Default Zendesk CC
+          <input id="cfg-cc" type="email" value="${escapeHtml(this.defaultZendeskCc)}" placeholder="mrosenberg@hawkeandco.com" />
+        </label>
         <button class="btn btn-primary" id="btn-save">
           ${ICONS.save}
           <span>Save Settings</span>
@@ -785,6 +817,7 @@ class SidebarController {
   }
 
   private render() {
+    const prevScrollY = window.scrollY;
     const viewHtml =
       this.activeView === "ticket"
         ? this.renderTicketView()
@@ -855,6 +888,9 @@ class SidebarController {
     });
     document.getElementById("btn-analyze")?.addEventListener("click", () => void this.handleAnalyze());
     document.getElementById("btn-insert")?.addEventListener("click", () => void this.handleInsertDraft());
+    document.getElementById("chk-include-cc")?.addEventListener("change", (e) => {
+      this.includeCc = (e.target as HTMLInputElement).checked;
+    });
     document.getElementById("draft-reply")?.addEventListener("input", (e) => {
       if (this.analysis) {
         this.analysis.suggestedReply = (e.target as HTMLTextAreaElement).value;
@@ -867,6 +903,7 @@ class SidebarController {
     document.getElementById("btn-sync-daily")?.addEventListener("click", () => void this.handleSyncDailyRecord());
     document.getElementById("btn-save")?.addEventListener("click", () => void this.handleSaveSettings());
     document.getElementById("btn-capture-dom")?.addEventListener("click", () => void this.handleCaptureDom());
+    window.scrollTo(0, prevScrollY);
   }
 }
 

@@ -3,7 +3,7 @@
   "name": "ExpressSupports AI — Zendesk + Shopify Assistant",
   "version": "1.1.0",
   "description": "Chrome Sidebar assistant for Zendesk tickets in Assist Mode, Shopify order checks, warehouse escalation, and Notion logging.",
-  "permissions": ["sidePanel", "storage", "activeTab", "tabs"],
+  "permissions": ["sidePanel", "storage", "activeTab", "tabs", "scripting"],
   "host_permissions": [
     "https://*.zendesk.com/*",
     "http://127.0.0.1:4000/*",
