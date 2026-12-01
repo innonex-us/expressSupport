@@ -1,4 +1,4 @@
-const DEFAULT_BACKEND_URL = "https://express-supports-api.shihabrana1500.workers.dev";
+const DEFAULT_BACKEND_URL = "https://express-supports-api.blockforgetech-c34.workers.dev";
 
 interface ExtensionSettings {
   backendUrl: string;

@@ -30,7 +30,7 @@ interface TabSessionState {
 }
 
 const SESSION_STORAGE_KEY = "es_tab_states_v1";
-const DEFAULT_BACKEND_URL = "https://express-supports-api.shihabrana1500.workers.dev";
+const DEFAULT_BACKEND_URL = "https://express-supports-api.blockforgetech-c34.workers.dev";
 
 interface HealthResponse {
   ok: boolean;

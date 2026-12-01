@@ -19,8 +19,7 @@
     {
       "binding": "DB",
       "database_name": "express-supports-db",
-      "database_id": "16c898b2-1702-47d2-89a7-a7d20950d6b7",
-      "migrations_dir": "migrations"
+      "database_id": "20e83e59-79d9-410d-b992-27c26791ed9c"
     }
   ],
   "vars": {

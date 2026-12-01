@@ -3,6 +3,8 @@ dist/
 dist-release/
 shopify-config/
 .wrangler/
+.cloudflare/
+.secrets.tmp.json
 .dev.vars
 .env
 *.db

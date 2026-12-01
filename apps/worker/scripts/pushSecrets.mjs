@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import dotenv from "dotenv";
 
-const rootDir = path.resolve(import.meta.dirname, "../../..");
+const workerDir = path.resolve(import.meta.dirname, "..");
+const rootDir = path.resolve(workerDir, "../..");
 const envPath = path.join(rootDir, ".env");
 
 if (!fs.existsSync(envPath)) {
@@ -14,7 +15,6 @@ if (!fs.existsSync(envPath)) {
 
 const parsed = dotenv.parse(fs.readFileSync(envPath, "utf8"));
 
-// Also extract local Shopify CLI OAuth session if present so the Worker can auto-refresh Shopify tokens in D1
 const shopifyStoreConfigCandidates = [
   path.join(rootDir, "shopify-config/shopify-cli-store-nodejs/config.json"),
   path.join(os.homedir(), "Library/Preferences/shopify-cli-store-nodejs/config.json"),
@@ -60,23 +60,34 @@ const SECRET_KEYS = [
   "OUTLOOK_REFRESH_TOKEN",
 ];
 
-let uploaded = 0;
+const secretsPayload = {};
 for (const key of SECRET_KEYS) {
   const val = (parsed[key] ?? "").trim();
-  if (!val) continue;
-
-  console.log(`Uploading secret: ${key}...`);
-  const res = spawnSync("npx", ["wrangler", "secret", "put", key], {
-    cwd: path.resolve(import.meta.dirname, ".."),
-    input: val,
-    encoding: "utf8",
-    stdio: ["pipe", "inherit", "inherit"],
-  });
-  if (res.status !== 0) {
-    console.error(`Failed uploading secret ${key}`);
-    process.exit(res.status ?? 1);
-  }
-  uploaded += 1;
+  if (val) secretsPayload[key] = val;
 }
 
-console.log(`Successfully synced ${uploaded} secret(s) to Cloudflare Worker.`);
+const tmpSecretsFile = path.join(workerDir, ".secrets.tmp.json");
+fs.writeFileSync(tmpSecretsFile, JSON.stringify(secretsPayload, null, 2), {
+  encoding: "utf8",
+  mode: 0o600,
+});
+
+try {
+  console.log(
+    `Deploying Worker + ${Object.keys(secretsPayload).length} secret(s) via cf CLI...`,
+  );
+  const res = spawnSync(
+    "npx",
+    ["cf", "deploy", "--secrets-file", tmpSecretsFile],
+    {
+      cwd: workerDir,
+      encoding: "utf8",
+      stdio: "inherit",
+    },
+  );
+  if (res.status !== 0) {
+    process.exit(res.status ?? 1);
+  }
+} finally {
+  fs.rmSync(tmpSecretsFile, { force: true });
+}

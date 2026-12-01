@@ -1,0 +1,53 @@
+import { bindings, defineConfig } from "cf/config";
+
+export default defineConfig({
+	worker: {
+		name: "express-supports-api",
+		compatibilityDate: "2026-12-01",
+		compatibilityFlags: [
+			"nodejs_compat",
+		],
+		entrypoint: "src/index.ts",
+		observability: {
+			enabled: true,
+			logs: {
+				enabled: true,
+				headSamplingRate: 1,
+			},
+			traces: {
+				enabled: true,
+				headSamplingRate: 0.1,
+			},
+		},
+		env: {
+			NVIDIA_BASE_URL: bindings.text("https://integrate.api.nvidia.com/v1"),
+			NVIDIA_MODEL: bindings.text("nvidia/nemotron-3.5-lightning-30b-a3b"),
+			NVIDIA_VISION_MODEL: bindings.text("nvidia/nemotron-3.5-super-vl-120b-a12b"),
+			SHOPIFY_SHOP_DOMAIN: bindings.text("01462a.myshopify.com"),
+			SHOPIFY_API_VERSION: bindings.text("2026-10"),
+			SHOPIFY_STOCK_LOCATION: bindings.text("CLWCA-Ecom"),
+			NOTION_ISSUES_DB_ID: bindings.text("427b6b40183381d1a6fdd661b45b0bdc"),
+			NOTION_TODOS_DB_ID: bindings.text("427b6b4018338182b6ace5fa19ca439b"),
+			NOTION_DAILY_RECORDS_DB_ID: bindings.text("427b6b40183381da9ce7fce73ea6a93f"),
+			NOTION_PRODUCT_ANALYTICS_DB_ID: bindings.text("428b6b4018338103ad1bd0090c72e626"),
+			NOTION_ANALYSIS_HISTORY_DB_ID: bindings.text("428b6b40183381de946fd5260d173d8c"),
+			NOTION_REPORT_PAGE_ID: bindings.text("428b6b40183381b59bfbd7f2d936d767"),
+			EMAIL_PROVIDER: bindings.text("gmail"),
+			WAREHOUSE_EMAIL: bindings.text("jaguirre@clwgroupinc.com,forozco@clwgroupinc.com"),
+			WAREHOUSE_CC_EMAILS: bindings.text("mrosenberg@hawkeandco.com,NRosenberg@hawkeandco.com,acruz@hawkeandco.com"),
+			EMAIL_FROM: bindings.text("mrokonu040@gmail.com"),
+			GMAIL_USER_EMAIL: bindings.text("mrokonu040@gmail.com"),
+			OUTLOOK_TENANT_ID: bindings.text("common"),
+			AUTO_SYNC_CRON_ENABLED: bindings.text("false"),
+			BRAND_NAME: bindings.text("Hawke & Co"),
+			AGENT_NAME: bindings.text("Md. Rokon Uzzaman"),
+			AGENT_SIGN_OFF: bindings.text("Customer Support Team"),
+			EXCHANGE_PROMO_CODE: bindings.text("NATHAN10"),
+			RETURN_WAREHOUSE_ADDRESS: bindings.text("CAPITAL LOGISTICS & WAREHOUSING\n3751 Seville Ave\nVernon, CA 90058"),
+			DB: bindings.d1({
+				name: "express-supports-db",
+				id: "20e83e59-79d9-410d-b992-27c26791ed9c",
+			}),
+		},
+	},
+});
