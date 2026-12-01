@@ -7,8 +7,9 @@ COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/shared/package.json packages/shared/
 COPY apps/backend/package.json apps/backend/
 COPY apps/extension/package.json apps/extension/
+COPY apps/worker/package.json apps/worker/
 
-RUN npm ci
+RUN npm ci --workspace=@express-supports/shared --workspace=@express-supports/backend --workspace=@express-supports/extension
 
 COPY packages/shared packages/shared
 COPY apps/backend apps/backend
@@ -29,6 +30,7 @@ COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/
 COPY apps/backend/package.json apps/backend/
 COPY apps/extension/package.json apps/extension/
+COPY apps/worker/package.json apps/worker/
 
 RUN npm ci --omit=dev --workspace=@express-supports/shared --workspace=@express-supports/backend \
     && npm install -g @shopify/cli@latest \

@@ -248,7 +248,7 @@ Decision rules:
 2. "knock_warehouse": Use when there is ANY physical/order execution problem — such as packaging issue, damaged product, missing item, wrong item sent, stuck unfulfilled order past normal dispatch, or delivery failure/marked-delivered-not-received requiring warehouse check.
    - For "knock_warehouse", the suggestedReply MUST politely let the customer know that we are checking with our warehouse ("knocking our warehouse team") right now and will follow up with an update shortly.
    - You MUST populate "issue" with:
-     - category: one of "Packaging", "Delivery", "Missing Item", "Damaged", "Wrong Item", "Other"
+     - category: MUST be one of these exact strings ONLY: "Packaging", "Delivery", "Missing Item", "Damaged", "Wrong Item", "Other" (use "Delivery" for stuck shipments, unfulfilled orders, carrier delays, or lost packages — NEVER invent snake_case values like "stuck_shipment")
      - reason: concise factual explanation including what went wrong and relevant line items/tracking
      - priority: "High" (damaged, wrong/missing item, lost/stuck delivery, urgent/angry customer), "Medium" (packaging complaint or minor delay), or "Low"
 3. "needs_review": Use when the order cannot be located, the request is ambiguous, or involves complex refunds/chargebacks/fraud requiring human judgment. Still provide a helpful draft reply asking for clarification if needed.
@@ -287,7 +287,7 @@ Return ONLY JSON matching:
   "confidence": number (0..1),
   "summary": string (1-2 sentences),
   "suggestedReply": string,
-  "issue": { "category": ..., "reason": ..., "priority": "High"|"Medium"|"Low" } | null,
+  "issue": { "category": "Packaging" | "Delivery" | "Missing Item" | "Damaged" | "Wrong Item" | "Other", "reason": string, "priority": "High" | "Medium" | "Low" } | null,
   "todos": [
     {
       "task": string (short imperative action),

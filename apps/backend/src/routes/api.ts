@@ -81,6 +81,10 @@ export function registerApiRoutes(
       });
       writeEvent({ type: "result", data: result });
     } catch (err) {
+      request.log.error(
+        { err, ticketId: parsed.data.ticketId },
+        "analyze-stream failed",
+      );
       writeEvent({
         type: "error",
         error: err instanceof Error ? err.message : String(err),

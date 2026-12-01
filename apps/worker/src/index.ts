@@ -133,9 +133,17 @@ app.post("/api/tickets/analyze-stream", async (c) => {
       });
       await writeEvent({ type: "result", data: result });
     } catch (err) {
+      const errorMsg = err instanceof Error ? err.message : String(err);
+      console.error(
+        JSON.stringify({
+          message: "analyze-stream failed",
+          ticketId: parsed.data.ticketId,
+          error: errorMsg,
+        }),
+      );
       await writeEvent({
         type: "error",
-        error: err instanceof Error ? err.message : String(err),
+        error: errorMsg,
       });
     } finally {
       await writer.close().catch(() => undefined);

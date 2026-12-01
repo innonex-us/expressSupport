@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const IssueCategorySchema = z.enum([
+const IssueCategoryEnum = z.enum([
   "Packaging",
   "Delivery",
   "Missing Item",
@@ -8,17 +8,95 @@ export const IssueCategorySchema = z.enum([
   "Wrong Item",
   "Other",
 ]);
-export type IssueCategory = z.infer<typeof IssueCategorySchema>;
 
-export const PrioritySchema = z.enum(["High", "Medium", "Low"]);
-export type Priority = z.infer<typeof PrioritySchema>;
+function normalizeIssueCategory(val: unknown): unknown {
+  if (typeof val !== "string") return val;
+  const trimmed = val.trim();
+  if (!trimmed) return val;
 
-export const TicketDecisionSchema = z.enum([
+  const cleaned = trimmed.toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+  switch (cleaned) {
+    case "packaging":
+      return "Packaging";
+    case "delivery":
+      return "Delivery";
+    case "missing item":
+      return "Missing Item";
+    case "damaged":
+      return "Damaged";
+    case "wrong item":
+      return "Wrong Item";
+    case "other":
+      return "Other";
+  }
+
+  if (/\b(packaging|damaged box|box damaged)\b/.test(cleaned)) return "Packaging";
+  if (/\b(missing|incomplete|short ship)\b/.test(cleaned)) return "Missing Item";
+  if (/\b(wrong|incorrect|mismatch)\b/.test(cleaned)) return "Wrong Item";
+  if (/\b(damag|defect|broken|ripped|torn|stain|faulty)\w*/.test(cleaned)) {
+    return "Damaged";
+  }
+  if (
+    /\b(deliver|ship|stuck|delay|transit|tracking|carrier|lost|unfulfilled|dispatch|not received)\w*/.test(
+      cleaned,
+    )
+  ) {
+    return "Delivery";
+  }
+  return "Other";
+}
+
+export const IssueCategorySchema = z.preprocess(
+  normalizeIssueCategory,
+  IssueCategoryEnum,
+);
+export type IssueCategory = z.infer<typeof IssueCategoryEnum>;
+
+const PriorityEnum = z.enum(["High", "Medium", "Low"]);
+
+function normalizePriority(val: unknown): unknown {
+  if (typeof val !== "string") return val;
+  const cleaned = val.trim().toLowerCase();
+  if (!cleaned) return val;
+  if (/\b(high|urgent|critical|severe|immediate|p0|p1)\b/.test(cleaned)) {
+    return "High";
+  }
+  if (/\b(low|minor|trivial|p3|p4)\b/.test(cleaned)) {
+    return "Low";
+  }
+  return "Medium";
+}
+
+export const PrioritySchema = z.preprocess(normalizePriority, PriorityEnum);
+export type Priority = z.infer<typeof PriorityEnum>;
+
+const TicketDecisionEnum = z.enum([
   "resolve",
   "knock_warehouse",
   "needs_review",
 ]);
-export type TicketDecision = z.infer<typeof TicketDecisionSchema>;
+
+function normalizeTicketDecision(val: unknown): unknown {
+  if (typeof val !== "string") return val;
+  const cleaned = val.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (!cleaned) return val;
+  if (cleaned === "resolve" || cleaned === "resolved" || cleaned === "auto_resolve") {
+    return "resolve";
+  }
+  if (cleaned.includes("warehouse") || cleaned.includes("escalat") || cleaned === "knock") {
+    return "knock_warehouse";
+  }
+  if (cleaned.includes("review") || cleaned === "manual" || cleaned === "human") {
+    return "needs_review";
+  }
+  return val;
+}
+
+export const TicketDecisionSchema = z.preprocess(
+  normalizeTicketDecision,
+  TicketDecisionEnum,
+);
+export type TicketDecision = z.infer<typeof TicketDecisionEnum>;
 
 export const ZendeskMessageSchema = z.object({
   author: z.string(),
@@ -140,12 +218,26 @@ export const EmailTodoItemSchema = z.object({
 });
 export type EmailTodoItem = z.infer<typeof EmailTodoItemSchema>;
 
+const DraftEmailAudienceEnum = z.enum(["warehouse", "customer", "internal"]);
+
+function normalizeEmailAudience(val: unknown): unknown {
+  if (typeof val !== "string" || !val.trim()) return "customer";
+  const cleaned = val.trim().toLowerCase();
+  if (cleaned.includes("warehouse") || cleaned.includes("fulfillment") || cleaned.includes("logistics")) {
+    return "warehouse";
+  }
+  if (cleaned.includes("internal") || cleaned.includes("team") || cleaned.includes("manager")) {
+    return "internal";
+  }
+  return "customer";
+}
+
 export const DraftEmailSchema = z.object({
   to: z.string().nullable().default(null),
   cc: z.string().nullable().default(null),
   subject: z.string(),
   body: z.string(),
-  audience: z.enum(["warehouse", "customer", "internal"]).default("customer"),
+  audience: z.preprocess(normalizeEmailAudience, DraftEmailAudienceEnum).default("customer"),
 });
 export type DraftEmail = z.infer<typeof DraftEmailSchema>;
 

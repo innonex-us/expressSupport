@@ -242,7 +242,10 @@ Decision rules:
 1. "resolve": Inquiry can be answered directly from Shopify order / store playbooks without warehouse intervention.
 2. "knock_warehouse": Physical/order execution problem (packaging, damaged, missing/wrong item, stuck unfulfilled/label past normal dispatch, or marked-delivered-not-received).
    - Tell customer we are checking with our warehouse team right now and will follow up shortly.
-   - Populate "issue" with category, concise factual reason, and priority ("High"|"Medium"|"Low").
+   - Populate "issue" with:
+     - category: MUST be one of these exact strings ONLY: "Packaging" | "Delivery" | "Missing Item" | "Damaged" | "Wrong Item" | "Other" (use "Delivery" for stuck shipments, unfulfilled orders, carrier delays, or lost packages — NEVER invent snake_case values like "stuck_shipment")
+     - reason: concise factual explanation
+     - priority: "High" | "Medium" | "Low"
 3. "needs_review": Order not found, ambiguous request, or complex refund/chargeback/privacy request.
 4. IMAGES: Inspect every attached image carefully and reflect findings in "summary", "issue.reason", and "suggestedReply".
 5. REPLY & EMAIL LENGTH + FORMATTING (MANDATORY):
@@ -273,7 +276,7 @@ Return ONLY JSON matching:
   "confidence": number,
   "summary": string,
   "suggestedReply": string,
-  "issue": { "category": ..., "reason": string, "priority": "High"|"Medium"|"Low" } | null,
+  "issue": { "category": "Packaging" | "Delivery" | "Missing Item" | "Damaged" | "Wrong Item" | "Other", "reason": string, "priority": "High" | "Medium" | "Low" } | null,
   "todos": [{ "task": string, "priority": "High"|"Medium"|"Low", "dueDate": string|null, "reference": string, "notes": string }],
   "draftEmail": { "audience": "warehouse"|"customer"|"internal", "to": string|null, "cc": string|null, "subject": string, "body": string } | null
 }`;
