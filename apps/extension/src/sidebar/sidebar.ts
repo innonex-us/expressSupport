@@ -38,6 +38,20 @@ interface HealthResponse {
   notionConfigured: boolean;
   nvidiaConfigured: boolean;
   shopifyConfigured: boolean;
+  shopifyStore?: string | null;
+  stockLocation?: string;
+  aiModel?: string;
+  brandName?: string;
+  agentName?: string;
+  warehouseContacts?: {
+    orderStatusPrimary: string[];
+    njWarehouseTo: string[];
+    njWarehouseCc: string[];
+    returnsTo: string[];
+    warehouseManager: string;
+    ceo: string;
+    mandatoryCc: string[];
+  };
 }
 
 type ActiveTabView = "ticket" | "ops" | "settings";
@@ -89,6 +103,9 @@ class SidebarController {
   private apiSecret = "";
   private defaultZendeskCc = "mrosenberg@hawkeandco.com";
   private includeCc = true;
+  private expandLiveProgressDefault = false;
+  private expandDeliveryDefault = false;
+  private expandDraftEmailDefault = true;
   private copiedDraft = false;
   private copyResetTimer: number | null = null;
 
@@ -97,12 +114,23 @@ class SidebarController {
       backendUrl: "http://127.0.0.1:4000",
       apiSecret: "",
       defaultZendeskCc: "mrosenberg@hawkeandco.com",
+      includeCcDefault: true,
+      expandLiveProgressDefault: false,
+      expandDeliveryDefault: false,
+      expandDraftEmailDefault: true,
     });
     this.backendUrl = String(stored.backendUrl || "http://127.0.0.1:4000");
     this.apiSecret = String(stored.apiSecret || "");
     this.defaultZendeskCc = String(
       stored.defaultZendeskCc ?? "mrosenberg@hawkeandco.com",
     );
+    this.includeCc = Boolean(stored.includeCcDefault);
+    this.expandLiveProgressDefault = Boolean(stored.expandLiveProgressDefault);
+    this.expandDeliveryDefault = Boolean(stored.expandDeliveryDefault);
+    this.expandDraftEmailDefault = Boolean(stored.expandDraftEmailDefault);
+    this.liveProgressCollapsed = !this.expandLiveProgressDefault;
+    this.deliveryCollapsed = !this.expandDeliveryDefault;
+    this.draftEmailCollapsed = !this.expandDraftEmailDefault;
 
     try {
       const sessionData = await chrome.storage.session.get(SESSION_STORAGE_KEY);
@@ -217,8 +245,9 @@ class SidebarController {
         this.activeTicket = data.ticket;
         this.analysis = null;
         this.liveSteps = [];
-        this.liveProgressCollapsed = true;
-        this.deliveryCollapsed = true;
+        this.liveProgressCollapsed = !this.expandLiveProgressDefault;
+        this.deliveryCollapsed = !this.expandDeliveryDefault;
+        this.draftEmailCollapsed = !this.expandDraftEmailDefault;
         this.openStockIndexes.clear();
         this.banner = null;
       } else {
@@ -245,8 +274,9 @@ class SidebarController {
     this.loading = true;
     this.analysis = null;
     this.banner = null;
-    this.liveProgressCollapsed = true;
-    this.deliveryCollapsed = true;
+    this.liveProgressCollapsed = !this.expandLiveProgressDefault;
+    this.deliveryCollapsed = !this.expandDeliveryDefault;
+    this.draftEmailCollapsed = !this.expandDraftEmailDefault;
     this.openStockIndexes.clear();
     this.liveSteps = [
       {
@@ -531,17 +561,76 @@ class SidebarController {
     const urlInput = document.getElementById("cfg-url") as HTMLInputElement | null;
     const secretInput = document.getElementById("cfg-secret") as HTMLInputElement | null;
     const ccInput = document.getElementById("cfg-cc") as HTMLInputElement | null;
+    const incCcInput = document.getElementById("cfg-include-cc") as HTMLInputElement | null;
+    const expLiveInput = document.getElementById("cfg-exp-live") as HTMLInputElement | null;
+    const expDelivInput = document.getElementById("cfg-exp-delivery") as HTMLInputElement | null;
+    const expDraftInput = document.getElementById("cfg-exp-draft") as HTMLInputElement | null;
+
     this.backendUrl = urlInput?.value.trim() || "http://127.0.0.1:4000";
     this.apiSecret = secretInput?.value.trim() || "";
     this.defaultZendeskCc = ccInput?.value.trim() || "";
+    if (incCcInput) this.includeCc = incCcInput.checked;
+    if (expLiveInput) this.expandLiveProgressDefault = expLiveInput.checked;
+    if (expDelivInput) this.expandDeliveryDefault = expDelivInput.checked;
+    if (expDraftInput) this.expandDraftEmailDefault = expDraftInput.checked;
+
+    this.liveProgressCollapsed = !this.expandLiveProgressDefault;
+    this.deliveryCollapsed = !this.expandDeliveryDefault;
+    this.draftEmailCollapsed = !this.expandDraftEmailDefault;
 
     await chrome.storage.sync.set({
       backendUrl: this.backendUrl,
       apiSecret: this.apiSecret,
       defaultZendeskCc: this.defaultZendeskCc,
+      includeCcDefault: this.includeCc,
+      expandLiveProgressDefault: this.expandLiveProgressDefault,
+      expandDeliveryDefault: this.expandDeliveryDefault,
+      expandDraftEmailDefault: this.expandDraftEmailDefault,
     });
-    this.banner = { kind: "success", text: "Settings saved." };
+    this.banner = { kind: "success", text: "Settings & preferences saved." };
     await this.refreshHealthAndMetrics();
+  }
+
+  private async handleTestConnection() {
+    this.loading = true;
+    this.banner = { kind: "info", text: "Testing backend connection..." };
+    this.render();
+    try {
+      await this.handleSaveSettings();
+      if (this.health?.ok) {
+        const ready = [
+          this.health.nvidiaConfigured,
+          this.health.shopifyConfigured,
+          this.health.notionConfigured,
+          this.health.emailConfigured,
+        ].filter(Boolean).length;
+        this.banner = {
+          kind: "success",
+          text: `Connected to ${this.backendUrl} (${ready}/4 integrations ready).`,
+        };
+      } else {
+        this.banner = {
+          kind: "error",
+          text: this.healthError || "Backend unreachable.",
+        };
+      }
+    } finally {
+      this.loading = false;
+      this.render();
+    }
+  }
+
+  private async handleClearCache() {
+    this.tabStates.clear();
+    this.analysis = null;
+    this.liveSteps = [];
+    try {
+      await chrome.storage.session.remove(SESSION_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    this.banner = { kind: "success", text: "Cleared cached ticket analyses." };
+    this.render();
   }
 
   private syncDraftFromDom() {
@@ -625,6 +714,31 @@ class SidebarController {
     const text = `Subject: ${draft.subject}\n\n${draft.body}`;
     await navigator.clipboard.writeText(text).catch(() => undefined);
     this.banner = { kind: "success", text: "Draft email copied to clipboard." };
+    this.render();
+  }
+
+  private async handleOpenAxiomErp() {
+    const orderNum =
+      this.analysis?.order?.name || this.analysis?.extractedOrderNumber || "";
+    if (orderNum) {
+      await navigator.clipboard.writeText(orderNum.replace(/^#/, "")).catch(() => undefined);
+    }
+    try {
+      const res = await sendBg<{
+        ok: boolean;
+        launchedWith: string;
+        host: string | null;
+      }>({ type: "OPEN_AXIOM_ERP" });
+      this.banner = {
+        kind: "success",
+        text: `Opened Axiom ERP (${res.launchedWith})${orderNum ? ` • Copied ${orderNum}` : ""}.`,
+      };
+    } catch (err) {
+      this.banner = {
+        kind: "error",
+        text: err instanceof Error ? err.message : String(err),
+      };
+    }
     this.render();
   }
 
@@ -1362,11 +1476,46 @@ class SidebarController {
   }
 
   private renderSettingsView(): string {
+    const h = this.health;
+    const wh = h?.warehouseContacts;
+    const shopSlug = h?.shopifyStore
+      ? h.shopifyStore.replace(/\.myshopify\.com$/i, "")
+      : "01462a";
+
+    const warehouseRows: Array<{ label: string; note?: string; emails: string }> = wh
+      ? [
+          {
+            label: "CA Order Status",
+            note: "Check Axiom & Anjelina first",
+            emails: wh.orderStatusPrimary.join(", "),
+          },
+          {
+            label: "NJ Warehouse",
+            note: `CC: ${wh.njWarehouseCc.join(", ")} · Check Axiom & Anjelina first`,
+            emails: wh.njWarehouseTo.join(", "),
+          },
+          {
+            label: "Returns & Confirmation",
+            emails: wh.returnsTo.join(", "),
+          },
+          {
+            label: "Leadership Escalation",
+            note: "Manager & CEO",
+            emails: `${wh.warehouseManager}, ${wh.ceo}`,
+          },
+          {
+            label: "Mandatory CC (All)",
+            emails: wh.mandatoryCc.join(", "),
+          },
+        ]
+      : [];
+
     return `
       ${this.renderBanner()}
       <div class="card">
         <div class="card-header">
-          <span class="section-label">${ICONS.settings}<span>Backend Connection</span></span>
+          <span class="section-label">${ICONS.settings}<span>Backend & Connection</span></span>
+          <span class="status-tag ${h?.ok ? "ok" : "warn"}">${h?.ok ? "Connected" : "Offline"}</span>
         </div>
         <label class="field-label">
           <span>Backend URL</span>
@@ -1380,23 +1529,112 @@ class SidebarController {
           <span>Default Zendesk CC</span>
           <input id="cfg-cc" type="email" value="${escapeHtml(this.defaultZendeskCc)}" placeholder="mrosenberg@hawkeandco.com" />
         </label>
-        <button class="btn btn-primary" id="btn-save">
-          ${ICONS.save}
-          <span>Save Settings</span>
-        </button>
+        <div class="row">
+          <button type="button" class="btn btn-secondary" id="btn-test-conn" ${this.loading ? "disabled" : ""}>
+            ${ICONS.activity}
+            <span>Test</span>
+          </button>
+          <button type="button" class="btn btn-primary" id="btn-save" ${this.loading ? "disabled" : ""}>
+            ${ICONS.save}
+            <span>Save Settings</span>
+          </button>
+        </div>
+        ${
+          h?.ok
+            ? `<div class="settings-kv-grid">
+                <div class="settings-kv">
+                  <span class="delivery-label">Store</span>
+                  <span class="settings-kv-val mono">${escapeHtml(h.shopifyStore || "Not set")}</span>
+                </div>
+                <div class="settings-kv">
+                  <span class="delivery-label">Stock Location</span>
+                  <span class="settings-kv-val mono">${escapeHtml(h.stockLocation || "CLWCA-Ecom")}</span>
+                </div>
+                <div class="settings-kv">
+                  <span class="delivery-label">Email Provider</span>
+                  <span class="settings-kv-val mono">${escapeHtml(h.emailProvider.toUpperCase())}</span>
+                </div>
+                <div class="settings-kv">
+                  <span class="delivery-label">Sender Name</span>
+                  <span class="settings-kv-val">${escapeHtml(h.agentName || "Md. Rokon Uzzaman")}</span>
+                </div>
+              </div>`
+            : ""
+        }
       </div>
 
       <div class="card">
         <div class="card-header">
-          <span class="section-label">${ICONS.terminal}<span>Zendesk DOM Diagnostics</span></span>
+          <span class="section-label">${ICONS.sparkles}<span>Sidebar Preferences</span></span>
         </div>
-        <div class="action-desc">
-          Captures the active Zendesk ticket DOM layout so selectors can be tuned precisely for your workspace.
+        <div class="pref-list">
+          <label class="cc-toggle">
+            <input type="checkbox" id="cfg-include-cc" ${this.includeCc ? "checked" : ""} />
+            <span>Auto-include Zendesk CC when inserting drafts</span>
+          </label>
+          <label class="cc-toggle">
+            <input type="checkbox" id="cfg-exp-live" ${this.expandLiveProgressDefault ? "checked" : ""} />
+            <span>Expand Live Progress by default</span>
+          </label>
+          <label class="cc-toggle">
+            <input type="checkbox" id="cfg-exp-delivery" ${this.expandDeliveryDefault ? "checked" : ""} />
+            <span>Expand Delivery Information by default</span>
+          </label>
+          <label class="cc-toggle">
+            <input type="checkbox" id="cfg-exp-draft" ${this.expandDraftEmailDefault ? "checked" : ""} />
+            <span>Expand Draft Email card by default</span>
+          </label>
         </div>
-        <button class="btn btn-secondary" id="btn-capture-dom" ${this.loading ? "disabled" : ""}>
-          ${ICONS.clipboard}
-          <span>Capture Zendesk Page Structure</span>
-        </button>
+      </div>
+
+      ${
+        warehouseRows.length > 0
+          ? `<div class="card">
+              <div class="card-header">
+                <span class="section-label">${ICONS.truck}<span>Warehouse Email Routing</span></span>
+                <span class="pill pill-muted">Click to copy</span>
+              </div>
+              <div class="wh-list">
+                ${warehouseRows
+                  .map(
+                    (r) => `
+                  <button type="button" class="wh-row" data-copy-emails="${escapeHtml(r.emails)}" data-copy-label="${escapeHtml(r.label)}" title="Copy ${escapeHtml(r.emails)}">
+                    <div class="wh-row-top">
+                      <span class="wh-row-title">${escapeHtml(r.label)}</span>
+                      <span class="wh-copy-icon">${ICONS.copy}</span>
+                    </div>
+                    <div class="wh-row-emails mono">${escapeHtml(r.emails)}</div>
+                    ${r.note ? `<div class="wh-row-note">${escapeHtml(r.note)}</div>` : ""}
+                  </button>
+                `,
+                  )
+                  .join("")}
+              </div>
+            </div>`
+          : ""
+      }
+
+      <div class="card">
+        <div class="card-header">
+          <span class="section-label">${ICONS.externalLink}<span>Quick Links & Tools</span></span>
+        </div>
+        <div class="link-chips">
+          <a class="link-chip" href="https://www.notion.so/427b6b40183381e19a51f9fcdffae90d" target="_blank">${ICONS.fileText}<span>Notion HQ</span>${ICONS.externalLink}</a>
+          <a class="link-chip" href="https://mail.google.com/mail/u/0/#drafts" target="_blank">${ICONS.mail}<span>Gmail Drafts</span>${ICONS.externalLink}</a>
+          <a class="link-chip" href="https://admin.shopify.com/store/${escapeHtml(shopSlug)}" target="_blank">${ICONS.package}<span>Shopify Admin</span>${ICONS.externalLink}</a>
+          <button type="button" class="link-chip" id="btn-settings-axiom">${ICONS.terminal}<span>Axiom ERP</span></button>
+        </div>
+        <div class="action-divider"></div>
+        <div class="row">
+          <button type="button" class="btn btn-secondary" id="btn-clear-cache" ${this.loading ? "disabled" : ""}>
+            ${ICONS.refresh}
+            <span>Clear Cache</span>
+          </button>
+          <button type="button" class="btn btn-secondary" id="btn-capture-dom" ${this.loading ? "disabled" : ""}>
+            ${ICONS.clipboard}
+            <span>Capture DOM</span>
+          </button>
+        </div>
       </div>
     `;
   }
@@ -1539,7 +1777,22 @@ class SidebarController {
     document.getElementById("btn-sync-todos")?.addEventListener("click", () => void this.handleSyncEmailTodos());
     document.getElementById("btn-sync-daily")?.addEventListener("click", () => void this.handleSyncDailyRecord());
     document.getElementById("btn-save")?.addEventListener("click", () => void this.handleSaveSettings());
+    document.getElementById("btn-test-conn")?.addEventListener("click", () => void this.handleTestConnection());
+    document.getElementById("btn-clear-cache")?.addEventListener("click", () => void this.handleClearCache());
+    document.getElementById("btn-settings-axiom")?.addEventListener("click", () => void this.handleOpenAxiomErp());
     document.getElementById("btn-capture-dom")?.addEventListener("click", () => void this.handleCaptureDom());
+    this.root
+      .querySelectorAll<HTMLButtonElement>("[data-copy-emails]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const emails = btn.dataset.copyEmails || "";
+          const label = btn.dataset.copyLabel || "Emails";
+          if (!emails) return;
+          void navigator.clipboard.writeText(emails).catch(() => undefined);
+          this.banner = { kind: "success", text: `Copied ${label}: ${emails}` };
+          this.render();
+        });
+      });
     window.scrollTo(0, prevScrollY);
   }
 }

@@ -7,6 +7,7 @@ import {
   ZendeskTicketPayloadSchema,
 } from "@express-supports/shared";
 import { env } from "../config/env.js";
+import { WAREHOUSE_CONTACTS } from "../config/warehouseContacts.js";
 import type { SupportWorkflowService } from "../services/supportWorkflow.js";
 
 export function registerApiRoutes(
@@ -30,6 +31,12 @@ export function registerApiRoutes(
     notionConfigured: workflow.notion.isConfigured(),
     nvidiaConfigured: Boolean(env.NVIDIA_API_KEY),
     shopifyConfigured: workflow.shopify.isConfigured(),
+    shopifyStore: env.SHOPIFY_SHOP_DOMAIN || null,
+    stockLocation: env.SHOPIFY_STOCK_LOCATION,
+    aiModel: env.NVIDIA_MODEL,
+    brandName: env.BRAND_NAME,
+    agentName: env.AGENT_NAME,
+    warehouseContacts: WAREHOUSE_CONTACTS,
   }));
 
   app.post("/api/tickets/analyze", async (request, reply) => {
