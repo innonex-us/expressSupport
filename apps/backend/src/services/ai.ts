@@ -311,7 +311,7 @@ ${buildStorePolicyPrompt()}
 ${buildWarehouseDirectoryPrompt()}
 
 Decision rules:
-1. "resolve": Use when the inquiry can be answered directly from the Shopify order or the store playbooks above without warehouse intervention (e.g., providing return/exchange instructions, providing tracking numbers/URLs, confirming delivery/payment status). Draft a polite, clear, ready-to-send customer reply with exact order/tracking facts and sign off cleanly.
+1. "resolve": Use when the inquiry can be answered directly from the Shopify order or the store playbooks above without warehouse intervention (e.g., providing return/exchange instructions, providing tracking numbers/URLs, confirming delivery/payment status, or confirming an already REFUNDED / PARTIALLY_REFUNDED order to the original payment method with a 5–10 business day posting window). Draft a polite, clear, ready-to-send customer reply with exact order/tracking/refund facts and sign off cleanly.
 2. "knock_warehouse": Use when there is ANY physical/order execution problem — such as packaging issue, damaged product, missing item, wrong item sent, stuck unfulfilled order past normal dispatch, or delivery failure/marked-delivered-not-received requiring warehouse check.
    - For "knock_warehouse", the suggestedReply MUST politely let the customer know that we are checking with our warehouse ("knocking our warehouse team") right now and will follow up with an update shortly.
    - You MUST populate "issue" with:

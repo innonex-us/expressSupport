@@ -317,7 +317,7 @@ ${buildStorePolicyPrompt(this.cfg)}
 ${buildWarehouseDirectoryPrompt()}
 
 Decision rules:
-1. "resolve": Inquiry can be answered directly from Shopify order / store playbooks without warehouse intervention.
+1. "resolve": Inquiry can be answered directly from Shopify order / store playbooks without warehouse intervention (including orders whose "financialStatus" is "REFUNDED" or "PARTIALLY_REFUNDED" — confirm the refund to the original payment method and 5–10 business days posting window).
 2. "knock_warehouse": Physical/order execution problem (packaging, damaged, missing/wrong item, stuck unfulfilled/label past normal dispatch, or marked-delivered-not-received).
    - Tell customer we are checking with our warehouse team right now and will follow up shortly.
    - Populate "issue" with:

@@ -219,7 +219,12 @@ Official Return, Refund, Exchange & Shipping Policies (https://hawkeandco.com/pa
 - Exchanges: Place a new order using 10% discount code ${cfg.exchangePromoCode}; original order refunded once return inspected.
 - Damaged/Defective/Incorrect Items: Report within 5 days of delivery with photos -> classify as "knock_warehouse" (High priority).
 - Free Shipping: Orders $70+.
-- Never ask for full credit card numbers. GDPR/CCPA data requests -> "needs_review".`;
+- Never ask for full credit card numbers. GDPR/CCPA data requests -> "needs_review".
+
+Order Financial Status Playbooks:
+- REFUNDED / PARTIALLY_REFUNDED: If "shopifyOrder.financialStatus" is "REFUNDED" (or "PARTIALLY_REFUNDED"):
+  - Confirm clearly in "suggestedReply" that the order has already been refunded (or partially refunded) to the original payment method and allow 5–10 business days for the funds to appear on their statement.
+  - Do NOT knock the warehouse to ship/check fulfillment on an already REFUNDED order (classify as "resolve" with "draftEmail": null, or "needs_review" only if the customer reports the refund never arrived after 10+ business days or disputes the amount).`;
 }
 
 export function buildWarehouseDirectoryPrompt(): string {

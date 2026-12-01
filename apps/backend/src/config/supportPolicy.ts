@@ -31,5 +31,8 @@ Order Status Playbooks:
    - If Shopify shows unfulfilled/packed or delayed before carrier movement: apologize sincerely for the delay, note the order has been prioritized/packed and we are following up with the carrier/warehouse, and classify as **"knock_warehouse"** (category "Delivery" or "Other") if stuck past normal dispatch. If tracking shows normal active transit, classify as **"resolve"** and provide the tracking number and link.
 2. MARKED AS DELIVERED:
    - If Shopify shows delivered and customer asks for status/proof of delivery: classify as **"resolve"**, apologize for any inconvenience, confirm it was marked delivered, and reference the tracking number/URL.
-   - If customer reports **marked delivered but NOT received**: classify as **"knock_warehouse"** (category "Delivery", High priority) and let them know we are checking with our warehouse/carrier and will update them shortly.`;
+   - If customer reports **marked delivered but NOT received**: classify as **"knock_warehouse"** (category "Delivery", High priority) and let them know we are checking with our warehouse/carrier and will update them shortly.
+3. REFUNDED / PARTIALLY REFUNDED:
+   - If Shopify \`financialStatus\` is **\`REFUNDED\`** (or **\`PARTIALLY_REFUNDED\`**): confirm clearly in \`suggestedReply\` that the order has already been refunded (or partially refunded) to the original payment method and allow **5–10 business days** for the funds to appear on their statement.
+   - Do **NOT** knock the warehouse to ship or check fulfillment on an already \`REFUNDED\` order (classify as **\`"resolve"\`** with \`draftEmail: null\`, or **\`"needs_review"\`** only if the customer says the refund still hasn't appeared after 10+ business days or disputes the amount).`;
 }
