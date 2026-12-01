@@ -30,6 +30,7 @@ interface TabSessionState {
 }
 
 const SESSION_STORAGE_KEY = "es_tab_states_v1";
+const DEFAULT_BACKEND_URL = "https://express-supports-api.shihabrana1500.workers.dev";
 
 interface HealthResponse {
   ok: boolean;
@@ -99,7 +100,7 @@ class SidebarController {
   private openStockIndexes = new Set<number>();
   private banner: { kind: "info" | "success" | "error"; text: string } | null = null;
   private tabStates = new Map<number, TabSessionState>();
-  private backendUrl = "http://127.0.0.1:4000";
+  private backendUrl = DEFAULT_BACKEND_URL;
   private apiSecret = "";
   private defaultZendeskCc = "mrosenberg@hawkeandco.com";
   private includeCc = true;
@@ -111,7 +112,7 @@ class SidebarController {
 
   async init() {
     const stored = await chrome.storage.sync.get({
-      backendUrl: "http://127.0.0.1:4000",
+      backendUrl: DEFAULT_BACKEND_URL,
       apiSecret: "",
       defaultZendeskCc: "mrosenberg@hawkeandco.com",
       includeCcDefault: true,
@@ -119,7 +120,7 @@ class SidebarController {
       expandDeliveryDefault: false,
       expandDraftEmailDefault: true,
     });
-    this.backendUrl = String(stored.backendUrl || "http://127.0.0.1:4000");
+    this.backendUrl = String(stored.backendUrl || DEFAULT_BACKEND_URL);
     this.apiSecret = String(stored.apiSecret || "");
     this.defaultZendeskCc = String(
       stored.defaultZendeskCc ?? "mrosenberg@hawkeandco.com",
@@ -566,7 +567,7 @@ class SidebarController {
     const expDelivInput = document.getElementById("cfg-exp-delivery") as HTMLInputElement | null;
     const expDraftInput = document.getElementById("cfg-exp-draft") as HTMLInputElement | null;
 
-    this.backendUrl = urlInput?.value.trim() || "http://127.0.0.1:4000";
+    this.backendUrl = urlInput?.value.trim() || DEFAULT_BACKEND_URL;
     this.apiSecret = secretInput?.value.trim() || "";
     this.defaultZendeskCc = ccInput?.value.trim() || "";
     if (incCcInput) this.includeCc = incCcInput.checked;

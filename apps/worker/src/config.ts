@@ -1,0 +1,241 @@
+import type { IssueCategory, ShopifyOrderSummary } from "@express-supports/shared";
+
+export interface WorkerRuntimeConfig {
+  apiSecret: string;
+  nvidiaApiKey: string;
+  nvidiaBaseUrl: string;
+  nvidiaModel: string;
+  nvidiaVisionModel: string;
+  shopifyShopDomain: string;
+  shopifyAdminToken: string;
+  shopifyOauthSessionJson: string;
+  shopifyApiVersion: string;
+  shopifyStockLocation: string;
+  notionToken: string;
+  notionIssuesDbId: string;
+  notionTodosDbId: string;
+  notionDailyRecordsDbId: string;
+  notionProductAnalyticsDbId: string;
+  notionAnalysisHistoryDbId: string;
+  notionReportPageId: string;
+  emailProvider: "gmail" | "outlook";
+  warehouseEmail: string[];
+  warehouseCcEmails: string[];
+  emailFrom: string;
+  gmailUserEmail: string;
+  gmailAppPassword: string;
+  gmailClientId: string;
+  gmailClientSecret: string;
+  gmailRefreshToken: string;
+  outlookTenantId: string;
+  outlookClientId: string;
+  outlookClientSecret: string;
+  outlookRefreshToken: string;
+  autoSyncCronEnabled: boolean;
+  brandName: string;
+  agentName: string;
+  agentSignOff: string;
+  exchangePromoCode: string;
+  returnWarehouseAddress: string;
+}
+
+function parseEmailList(raw?: string): string[] {
+  if (!raw) return [];
+  return raw
+    .split(/[;,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function str(bag: Record<string, unknown>, key: string, fallback = ""): string {
+  const val = bag[key];
+  return typeof val === "string" && val.length > 0 ? val : fallback;
+}
+
+export function getWorkerConfig(env: Env): WorkerRuntimeConfig {
+  const bag = env as unknown as Record<string, unknown>;
+  return {
+    apiSecret: str(bag, "API_SECRET"),
+    nvidiaApiKey: str(bag, "NVIDIA_API_KEY"),
+    nvidiaBaseUrl: str(bag, "NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"),
+    nvidiaModel: str(bag, "NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+    nvidiaVisionModel: str(bag, "NVIDIA_VISION_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
+    shopifyShopDomain: str(bag, "SHOPIFY_SHOP_DOMAIN", "01462a.myshopify.com"),
+    shopifyAdminToken: str(bag, "SHOPIFY_ADMIN_TOKEN"),
+    shopifyOauthSessionJson: str(bag, "SHOPIFY_OAUTH_SESSION_JSON"),
+    shopifyApiVersion: str(bag, "SHOPIFY_API_VERSION", "2026-10"),
+    shopifyStockLocation: str(bag, "SHOPIFY_STOCK_LOCATION", "CLWCA-Ecom"),
+    notionToken: str(bag, "NOTION_TOKEN"),
+    notionIssuesDbId: str(bag, "NOTION_ISSUES_DB_ID", "427b6b40183381d1a6fdd661b45b0bdc"),
+    notionTodosDbId: str(bag, "NOTION_TODOS_DB_ID", "427b6b4018338182b6ace5fa19ca439b"),
+    notionDailyRecordsDbId: str(bag, "NOTION_DAILY_RECORDS_DB_ID", "427b6b40183381da9ce7fce73ea6a93f"),
+    notionProductAnalyticsDbId: str(bag, "NOTION_PRODUCT_ANALYTICS_DB_ID", "428b6b4018338103ad1bd0090c72e626"),
+    notionAnalysisHistoryDbId: str(bag, "NOTION_ANALYSIS_HISTORY_DB_ID", "428b6b40183381de946fd5260d173d8c"),
+    notionReportPageId: str(bag, "NOTION_REPORT_PAGE_ID", "428b6b40183381b59bfbd7f2d936d767"),
+    emailProvider: str(bag, "EMAIL_PROVIDER", "gmail") === "outlook" ? "outlook" : "gmail",
+    warehouseEmail: parseEmailList(str(bag, "WAREHOUSE_EMAIL", "jaguirre@clwgroupinc.com,forozco@clwgroupinc.com")),
+    warehouseCcEmails: parseEmailList(str(bag, "WAREHOUSE_CC_EMAILS", "mrosenberg@hawkeandco.com,NRosenberg@hawkeandco.com,acruz@hawkeandco.com")),
+    emailFrom: str(bag, "EMAIL_FROM", "mrokonu040@gmail.com"),
+    gmailUserEmail: str(bag, "GMAIL_USER_EMAIL", "mrokonu040@gmail.com"),
+    gmailAppPassword: str(bag, "GMAIL_APP_PASSWORD").replace(/\s+/g, "").trim(),
+    gmailClientId: str(bag, "GMAIL_CLIENT_ID"),
+    gmailClientSecret: str(bag, "GMAIL_CLIENT_SECRET"),
+    gmailRefreshToken: str(bag, "GMAIL_REFRESH_TOKEN"),
+    outlookTenantId: str(bag, "OUTLOOK_TENANT_ID", "common"),
+    outlookClientId: str(bag, "OUTLOOK_CLIENT_ID"),
+    outlookClientSecret: str(bag, "OUTLOOK_CLIENT_SECRET"),
+    outlookRefreshToken: str(bag, "OUTLOOK_REFRESH_TOKEN"),
+    autoSyncCronEnabled: str(bag, "AUTO_SYNC_CRON_ENABLED", "false") === "true",
+    brandName: str(bag, "BRAND_NAME", "Hawke & Co"),
+    agentName: str(bag, "AGENT_NAME", "Md. Rokon Uzzaman"),
+    agentSignOff: str(bag, "AGENT_SIGN_OFF", "Customer Support Team"),
+    exchangePromoCode: str(bag, "EXCHANGE_PROMO_CODE", "NATHAN10"),
+    returnWarehouseAddress: str(
+      bag,
+      "RETURN_WAREHOUSE_ADDRESS",
+      "CAPITAL LOGISTICS & WAREHOUSING\n3751 Seville Ave\nVernon, CA 90058",
+    ).replace(/\\n/g, "\n"),
+  };
+}
+
+export const WAREHOUSE_CONTACTS = {
+  orderStatusPrimary: ["jaguirre@clwgroupinc.com", "forozco@clwgroupinc.com"],
+  njWarehouseTo: ["mvalencia@clwgroupinc.com"],
+  njWarehouseCc: ["gcorrea@clwgroupinc.com"],
+  returnsTo: ["zmedina@clwgroupinc.com"],
+  warehouseManager: "nhernandez@clwgroupinc.com",
+  ceo: "sunil@clwgroupinc.com",
+  mandatoryCc: [
+    "mrosenberg@hawkeandco.com",
+    "NRosenberg@hawkeandco.com",
+    "acruz@hawkeandco.com",
+  ],
+} as const;
+
+const KNOWN_WAREHOUSE_SET = new Set(
+  [
+    ...WAREHOUSE_CONTACTS.orderStatusPrimary,
+    ...WAREHOUSE_CONTACTS.njWarehouseTo,
+    ...WAREHOUSE_CONTACTS.njWarehouseCc,
+    ...WAREHOUSE_CONTACTS.returnsTo,
+    WAREHOUSE_CONTACTS.warehouseManager,
+    WAREHOUSE_CONTACTS.ceo,
+  ].map((e) => e.toLowerCase()),
+);
+
+function dedupeEmails(emails: Array<string | null | undefined>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of emails) {
+    if (!raw) continue;
+    for (const part of raw.split(/[;,]+/)) {
+      const cleaned = part.trim();
+      if (!cleaned || !cleaned.includes("@")) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
+export function resolveWarehouseRouting(
+  cfg: WorkerRuntimeConfig,
+  input: {
+    text?: string;
+    issueCategory?: IssueCategory | null;
+    order?: ShopifyOrderSummary | null;
+    aiTo?: string | null;
+    aiCc?: string | null;
+  },
+): { to: string[]; cc: string[] } {
+  const text = input.text ?? "";
+  const order = input.order ?? null;
+
+  const isReturns =
+    /\b(return\s+(?:status|confirm|confirmation|received|receipt|tracking|package|label|refund|inspection)|returned\s+(?:item|jacket|order|package)|sent\s+(?:it\s+)?back)\b/i.test(
+      text,
+    );
+  const eventLocations = (order?.delivery?.fulfillments ?? [])
+    .map((f) => f.latestEvent?.location ?? "")
+    .join(" ");
+  const isNj =
+    !isReturns &&
+    /\b(wood\s*ridge|nj\s*warehouse|new\s*jersey|,\s*nj\b|\bnj,\s*us\b)\b/i.test(
+      `${eventLocations} ${text}`,
+    );
+  const isEscalation =
+    /\b(escalat(?:e|ed|ion)\s+to\s+(?:manager|ceo|sunil|nhernandez)|warehouse\s+manager|contact\s+sunil)\b/i.test(
+      text,
+    );
+
+  let defaultTo: string[] = [...WAREHOUSE_CONTACTS.orderStatusPrimary];
+  let extraCc: string[] = [];
+
+  if (isReturns) {
+    defaultTo = [...WAREHOUSE_CONTACTS.returnsTo];
+  } else if (isNj) {
+    defaultTo = [...WAREHOUSE_CONTACTS.njWarehouseTo];
+    extraCc = [...WAREHOUSE_CONTACTS.njWarehouseCc];
+  } else if (isEscalation) {
+    defaultTo = [WAREHOUSE_CONTACTS.warehouseManager, WAREHOUSE_CONTACTS.ceo];
+  }
+
+  const aiToList = dedupeEmails([input.aiTo]).filter((e) =>
+    KNOWN_WAREHOUSE_SET.has(e.toLowerCase()),
+  );
+  const to = aiToList.length > 0 ? aiToList : defaultTo;
+
+  if (to.some((e) => e.toLowerCase() === "mvalencia@clwgroupinc.com")) {
+    extraCc = dedupeEmails([...extraCc, ...WAREHOUSE_CONTACTS.njWarehouseCc]);
+  }
+
+  const toLower = new Set(to.map((e) => e.toLowerCase()));
+  const cc = dedupeEmails([
+    ...extraCc,
+    input.aiCc,
+    ...WAREHOUSE_CONTACTS.mandatoryCc,
+    ...cfg.warehouseCcEmails,
+  ]).filter((e) => !toLower.has(e.toLowerCase()));
+
+  return { to, cc };
+}
+
+export function buildStorePolicyPrompt(cfg: WorkerRuntimeConfig): string {
+  return `Store Brand: ${cfg.brandName} (https://hawkeandco.com | Support: support@hawkeandco.com)
+Default Sign-Off: ${cfg.agentSignOff}
+Current Date: ${new Date().toISOString().slice(0, 10)}
+
+Official Return, Refund, Exchange & Shipping Policies (https://hawkeandco.com/pages/return-policy):
+- Return Window: Accepted within 15 days of delivery date. Items must be unused with original packaging and tags attached.
+- Pre-Return Verification & Warehouse Address:
+  - Ask customer for clear photos of the jacket and tag/inside label before shipping.
+  - Approved return warehouse address:
+    ${cfg.returnWarehouseAddress}
+  - Ask customer for return tracking number once shipped.
+- Non-Defective Returns: Customer covers return shipping unless damaged/incorrect. Original shipping non-refundable.
+- Refund Processing: 5–10 business days to original payment method after warehouse inspection.
+- Exchanges: Place a new order using 10% discount code ${cfg.exchangePromoCode}; original order refunded once return inspected.
+- Damaged/Defective/Incorrect Items: Report within 5 days of delivery with photos -> classify as "knock_warehouse" (High priority).
+- Free Shipping: Orders $70+.
+- Never ask for full credit card numbers. GDPR/CCPA data requests -> "needs_review".`;
+}
+
+export function buildWarehouseDirectoryPrompt(): string {
+  return `Warehouse Email Directory & Routing Rules (USE THESE EXACT EMAILS when audience is "warehouse"):
+1. CA / Default Order Status (delivery, unfulfilled, stuck tracking, damaged/wrong/missing item):
+   - To: jaguirre@clwgroupinc.com, forozco@clwgroupinc.com
+   - PRE-CHECK RULE: Always add a Todo to check with Axiom ERP and Anjelina FIRST before emailing jaguirre/forozco.
+2. NJ Warehouse Order Status (whenever tracking/origin is New Jersey / NJ / Wood Ridge, NJ or NJ Warehouse):
+   - To: mvalencia@clwgroupinc.com
+   - Extra CC: gcorrea@clwgroupinc.com
+   - PRE-CHECK RULE: Always add a Todo to check with Axiom ERP and Anjelina FIRST before emailing mvalencia/gcorrea.
+3. Return Status & Confirmation (return received, return tracking, refund confirmation after return):
+   - To: zmedina@clwgroupinc.com
+4. Warehouse Leadership Escalation (only for severe/unresolved escalations):
+   - Warehouse Manager: nhernandez@clwgroupinc.com
+   - CEO: sunil@clwgroupinc.com
+5. MANDATORY CC ON ALL WAREHOUSE EMAILS (NEVER OMIT):
+   - Always include: mrosenberg@hawkeandco.com, NRosenberg@hawkeandco.com, acruz@hawkeandco.com (plus gcorrea@clwgroupinc.com for NJ Warehouse).`;
+}

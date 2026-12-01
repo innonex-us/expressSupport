@@ -1,0 +1,25 @@
+{
+  "name": "@express-supports/worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "types": "wrangler types",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "db:migrate:local": "wrangler d1 migrations apply express-supports-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply express-supports-db --remote",
+    "deploy:dry-run": "wrangler deploy --dry-run",
+    "deploy": "wrangler deploy",
+    "secrets:sync": "node scripts/pushSecrets.mjs"
+  },
+  "dependencies": {
+    "@express-supports/shared": "*",
+    "hono": "^4.7.4",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "wrangler": "^4.14.0"
+  }
+}

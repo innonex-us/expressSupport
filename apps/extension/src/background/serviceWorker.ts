@@ -1,4 +1,4 @@
-const DEFAULT_BACKEND_URL = "http://127.0.0.1:4000";
+const DEFAULT_BACKEND_URL = "https://express-supports-api.shihabrana1500.workers.dev";
 
 interface ExtensionSettings {
   backendUrl: string;

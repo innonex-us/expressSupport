@@ -1,0 +1,57 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "express-supports-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "express-supports-db",
+      "database_id": "16c898b2-1702-47d2-89a7-a7d20950d6b7",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "NVIDIA_BASE_URL": "https://integrate.api.nvidia.com/v1",
+    "NVIDIA_MODEL": "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "NVIDIA_VISION_MODEL": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "SHOPIFY_SHOP_DOMAIN": "01462a.myshopify.com",
+    "SHOPIFY_API_VERSION": "2026-10",
+    "SHOPIFY_STOCK_LOCATION": "CLWCA-Ecom",
+    "NOTION_ISSUES_DB_ID": "427b6b40183381d1a6fdd661b45b0bdc",
+    "NOTION_TODOS_DB_ID": "427b6b4018338182b6ace5fa19ca439b",
+    "NOTION_DAILY_RECORDS_DB_ID": "427b6b40183381da9ce7fce73ea6a93f",
+    "NOTION_PRODUCT_ANALYTICS_DB_ID": "428b6b4018338103ad1bd0090c72e626",
+    "NOTION_ANALYSIS_HISTORY_DB_ID": "428b6b40183381de946fd5260d173d8c",
+    "NOTION_REPORT_PAGE_ID": "428b6b40183381b59bfbd7f2d936d767",
+    "EMAIL_PROVIDER": "gmail",
+    "WAREHOUSE_EMAIL": "jaguirre@clwgroupinc.com,forozco@clwgroupinc.com",
+    "WAREHOUSE_CC_EMAILS": "mrosenberg@hawkeandco.com,NRosenberg@hawkeandco.com,acruz@hawkeandco.com",
+    "EMAIL_FROM": "mrokonu040@gmail.com",
+    "GMAIL_USER_EMAIL": "mrokonu040@gmail.com",
+    "OUTLOOK_TENANT_ID": "common",
+    "AUTO_SYNC_CRON_ENABLED": "false",
+    "BRAND_NAME": "Hawke & Co",
+    "AGENT_NAME": "Md. Rokon Uzzaman",
+    "AGENT_SIGN_OFF": "Customer Support Team",
+    "EXCHANGE_PROMO_CODE": "NATHAN10",
+    "RETURN_WAREHOUSE_ADDRESS": "CAPITAL LOGISTICS & WAREHOUSING\n3751 Seville Ave\nVernon, CA 90058"
+  }
+  // Secrets (never stored in wrangler.jsonc — uploaded via `npm run secrets:sync --workspace=@express-supports/worker`):
+  // API_SECRET, NVIDIA_API_KEY, NOTION_TOKEN,
+  // SHOPIFY_ADMIN_TOKEN, SHOPIFY_OAUTH_SESSION_JSON,
+  // GMAIL_APP_PASSWORD, GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, GMAIL_REFRESH_TOKEN,
+  // OUTLOOK_CLIENT_ID, OUTLOOK_CLIENT_SECRET, OUTLOOK_REFRESH_TOKEN
+}

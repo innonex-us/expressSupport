@@ -10,7 +10,8 @@
     "https://*.zendesk-attachments.com/*",
     "https://*.amazonaws.com/*",
     "http://127.0.0.1:4000/*",
-    "http://localhost:4000/*"
+    "http://localhost:4000/*",
+    "https://*.workers.dev/*"
   ],
   "icons": {
     "16": "icons/icon16.png",

@@ -192,6 +192,25 @@ export type TrackerStatusOption =
   | "In Review"
   | "Resolved";
 
+const REPORT_COVER_URL =
+  "https://www.notion.so/images/page-cover/gradients_2.png";
+
+interface PageStyleOptions {
+  iconEmoji?: string;
+  coverUrl?: string;
+}
+
+function followupIcon(
+  followup: FollowupOption,
+  status: TrackerStatusOption,
+): string {
+  if (status === "Resolved" || followup === "Completed") return "✅";
+  if (followup === "Needs Warehouse") return "🏭";
+  if (followup === "Follow Up Today") return "🚨";
+  if (followup === "Waiting Customer") return "⏳";
+  return "📦";
+}
+
 export class NotionService {
   private client: Client | null;
   private cliPath: string | null;
@@ -209,11 +228,25 @@ export class NotionService {
     parent: { database_id: string } | { page_id: string },
     properties: Record<string, unknown>,
     children?: unknown[],
+    style?: PageStyleOptions,
   ): Promise<{ id: string; url: string }> {
+    const iconPayload = style?.iconEmoji
+      ? ({ type: "emoji", emoji: style.iconEmoji } as const)
+      : undefined;
+    const coverPayload = style?.coverUrl
+      ? ({ type: "external", external: { url: style.coverUrl } } as const)
+      : undefined;
+
     if (this.client) {
       const page = await this.client.pages.create({
         parent,
         properties: properties as Parameters<Client["pages"]["create"]>[0]["properties"],
+        ...(iconPayload
+          ? { icon: iconPayload as Parameters<Client["pages"]["create"]>[0]["icon"] }
+          : {}),
+        ...(coverPayload
+          ? { cover: coverPayload as Parameters<Client["pages"]["create"]>[0]["cover"] }
+          : {}),
         ...(children ? { children: children as Parameters<Client["pages"]["create"]>[0]["children"] } : {}),
       });
       return {
@@ -229,6 +262,8 @@ export class NotionService {
       const page = await runNotionCliApi(this.cliPath, "POST", "/v1/pages", {
         parent,
         properties,
+        ...(iconPayload ? { icon: iconPayload } : {}),
+        ...(coverPayload ? { cover: coverPayload } : {}),
         ...(children ? { children } : {}),
       });
       return {
@@ -246,11 +281,19 @@ export class NotionService {
   private async updatePage(
     pageId: string,
     properties: Record<string, unknown>,
+    style?: PageStyleOptions,
   ): Promise<{ id: string; url: string }> {
+    const iconPayload = style?.iconEmoji
+      ? ({ type: "emoji", emoji: style.iconEmoji } as const)
+      : undefined;
+
     if (this.client) {
       const updated = await this.client.pages.update({
         page_id: pageId,
         properties: properties as Parameters<Client["pages"]["update"]>[0]["properties"],
+        ...(iconPayload
+          ? { icon: iconPayload as Parameters<Client["pages"]["update"]>[0]["icon"] }
+          : {}),
       });
       return {
         id: updated.id,
@@ -266,7 +309,10 @@ export class NotionService {
         this.cliPath,
         "PATCH",
         `/v1/pages/${pageId}`,
-        { properties },
+        {
+          properties,
+          ...(iconPayload ? { icon: iconPayload } : {}),
+        },
       );
       return {
         id: updated.id,
@@ -299,6 +345,7 @@ export class NotionService {
     const stockSummary = formatStockSummary(input.order ?? null);
     const deliveryInfo = formatDeliveryInfo(input.order ?? null);
     const deliveryStatus = normalizeDeliveryStatus(input.order ?? null);
+    const iconEmoji = followupIcon(input.followup, input.status);
 
     const properties: Record<string, unknown> = {
       Name: { title: richText(input.name) },
@@ -332,12 +379,60 @@ export class NotionService {
     };
 
     if (input.existingPageId) {
-      return this.updatePage(input.existingPageId, properties);
+      return this.updatePage(input.existingPageId, properties, { iconEmoji });
     }
+
+    const caseChildren: unknown[] = [
+      {
+        type: "callout",
+        callout: {
+          icon: { type: "emoji", emoji: iconEmoji },
+          color:
+            input.followup === "Needs Warehouse"
+              ? "orange_background"
+              : "blue_background",
+          rich_text: richText(
+            `Ticket #${input.ticketId} · Order ${input.orderNumber ?? "Unknown"} · ${input.issue.category} (${input.issue.priority} Priority)`,
+          ),
+        },
+      },
+      {
+        type: "heading_3",
+        heading_3: { rich_text: richText("Reported Issue Summary") },
+      },
+      {
+        type: "quote",
+        quote: {
+          rich_text: richText(input.issue.reason || "No detailed reason recorded."),
+        },
+      },
+      ...(stockSummary || deliveryInfo
+        ? [
+            { type: "divider", divider: {} },
+            {
+              type: "callout",
+              callout: {
+                icon: { type: "emoji", emoji: "🚚" },
+                color: "gray_background",
+                rich_text: richText(
+                  [
+                    deliveryInfo ? `Carrier: ${deliveryInfo}` : "",
+                    stockSummary ? `Stock: ${stockSummary}` : "",
+                  ]
+                    .filter(Boolean)
+                    .join("\n"),
+                ),
+              },
+            },
+          ]
+        : []),
+    ];
 
     return this.createPage(
       { database_id: env.NOTION_ISSUES_DB_ID },
       properties,
+      caseChildren,
+      { iconEmoji },
     );
   }
 
@@ -383,12 +478,14 @@ export class NotionService {
     };
 
     if (row.notionPageId) {
-      return this.updatePage(row.notionPageId, properties);
+      return this.updatePage(row.notionPageId, properties, { iconEmoji: "🏷️" });
     }
 
     return this.createPage(
       { database_id: env.NOTION_PRODUCT_ANALYTICS_DB_ID },
       properties,
+      undefined,
+      { iconEmoji: "🏷️" },
     );
   }
 
@@ -411,6 +508,73 @@ export class NotionService {
     const stockSummary = formatStockSummary(input.order ?? null);
     const deliveryInfo = formatDeliveryInfo(input.order ?? null);
     const deliveryStatus = normalizeDeliveryStatus(input.order ?? null);
+    const confidencePct = Number((input.confidence * 100).toFixed(0));
+    const verdictEmoji =
+      input.decision === "resolve"
+        ? "✅"
+        : input.decision === "knock_warehouse"
+          ? "🏭"
+          : "🔍";
+    const verdictColor =
+      input.decision === "resolve"
+        ? "green_background"
+        : input.decision === "knock_warehouse"
+          ? "orange_background"
+          : "yellow_background";
+
+    const auditChildren: unknown[] = [
+      {
+        type: "callout",
+        callout: {
+          icon: { type: "emoji", emoji: verdictEmoji },
+          color: verdictColor,
+          rich_text: richText(
+            `AI Verdict: ${input.decision.toUpperCase()} (${confidencePct}% confidence) · Ticket #${input.ticketId} · Order ${input.orderNumber ?? "Unknown"} · Vision Images: ${input.imagesAnalyzed}`,
+          ),
+        },
+      },
+      {
+        type: "heading_3",
+        heading_3: { rich_text: richText("AI Triage Summary") },
+      },
+      {
+        type: "paragraph",
+        paragraph: { rich_text: richText(input.summary) },
+      },
+      ...(input.suggestedReply
+        ? [
+            { type: "divider", divider: {} },
+            {
+              type: "heading_3",
+              heading_3: { rich_text: richText("Suggested Customer Reply") },
+            },
+            {
+              type: "quote",
+              quote: { rich_text: richText(input.suggestedReply) },
+            },
+          ]
+        : []),
+      ...(stockSummary || deliveryInfo
+        ? [
+            { type: "divider", divider: {} },
+            {
+              type: "callout",
+              callout: {
+                icon: { type: "emoji", emoji: "📦" },
+                color: "gray_background",
+                rich_text: richText(
+                  [
+                    deliveryInfo ? `Delivery (${deliveryStatus}): ${deliveryInfo}` : "",
+                    stockSummary ? `CLWCA-Ecom Stock: ${stockSummary}` : "",
+                  ]
+                    .filter(Boolean)
+                    .join("\n"),
+                ),
+              },
+            },
+          ]
+        : []),
+    ];
 
     return this.createPage(
       { database_id: env.NOTION_ANALYSIS_HISTORY_DB_ID },
@@ -427,7 +591,7 @@ export class NotionService {
           ? { "Customer Email": { email: input.customerEmail } }
           : {}),
         Decision: { select: { name: input.decision } },
-        Confidence: { number: Number((input.confidence * 100).toFixed(0)) },
+        Confidence: { number: confidencePct },
         "Images Analyzed": { number: input.imagesAnalyzed },
         ...(input.issue
           ? {
@@ -445,6 +609,8 @@ export class NotionService {
           ? { "Delivery Info": { rich_text: richText(deliveryInfo) } }
           : {}),
       },
+      auditChildren,
+      { iconEmoji: verdictEmoji },
     );
   }
 
@@ -452,6 +618,34 @@ export class NotionService {
     todo: EmailTodoItem,
     source: "Email" | "Zendesk" | "Manual" = "Email",
   ): Promise<{ id: string; url: string }> {
+    const iconEmoji =
+      todo.priority === "High"
+        ? "🔴"
+        : todo.priority === "Medium"
+          ? "🟡"
+          : "🔵";
+
+    const todoChildren: unknown[] = [
+      {
+        type: "callout",
+        callout: {
+          icon: { type: "emoji", emoji: iconEmoji },
+          color: todo.priority === "High" ? "red_background" : "gray_background",
+          rich_text: richText(
+            `Source: ${source} · Priority: ${todo.priority}${todo.reference ? ` · Ref: ${todo.reference}` : ""}`,
+          ),
+        },
+      },
+      ...(todo.notes
+        ? [
+            {
+              type: "paragraph",
+              paragraph: { rich_text: richText(todo.notes) },
+            },
+          ]
+        : []),
+    ];
+
     return this.createPage(
       { database_id: env.NOTION_TODOS_DB_ID },
       {
@@ -463,6 +657,8 @@ export class NotionService {
         Reference: { rich_text: richText(todo.reference) },
         Notes: { rich_text: richText(todo.notes) },
       },
+      todoChildren,
+      { iconEmoji },
     );
   }
 
@@ -484,12 +680,23 @@ export class NotionService {
     };
 
     if (existingPageId) {
-      return this.updatePage(existingPageId, properties);
+      return this.updatePage(existingPageId, properties, { iconEmoji: "📅" });
     }
 
     return this.createPage(
       { database_id: env.NOTION_DAILY_RECORDS_DB_ID },
       properties,
+      [
+        {
+          type: "callout",
+          callout: {
+            icon: { type: "emoji", emoji: "📅" },
+            color: "blue_background",
+            rich_text: richText(summary),
+          },
+        },
+      ],
+      { iconEmoji: "📅" },
     );
   }
 
@@ -564,49 +771,113 @@ export class NotionService {
       },
     }));
 
+    const kpiCard = (
+      emoji: string,
+      color: string,
+      label: string,
+      value: string,
+    ) => ({
+      type: "column",
+      column: {
+        children: [
+          {
+            type: "callout",
+            callout: {
+              icon: { type: "emoji", emoji },
+              color,
+              rich_text: richText(`${label}\n${value}`),
+            },
+          },
+        ],
+      },
+    });
+
     const children: unknown[] = [
       {
         type: "callout",
         callout: {
+          icon: { type: "emoji", emoji: "📑" },
           color: "blue_background",
           rich_text: richText(
-            `Tickets: ${metrics.ticketsAnalyzed} | Resolved: ${metrics.autoDraftedResolved} | Warehouse Knocked: ${metrics.warehouseKnocked} | Emails Scanned: ${metrics.emailsScanned} | Todos Created: ${metrics.todosCreated} | Affected Revenue: $${totalRev}`,
+            `Daily Support & Product Quality Briefing (${metrics.date}) · Emails Scanned: ${metrics.emailsScanned} · Action Items Created: ${metrics.todosCreated}`,
           ),
         },
       },
+      {
+        type: "column_list",
+        column_list: {
+          children: [
+            kpiCard("🎫", "gray_background", "Tickets Analyzed", `${metrics.ticketsAnalyzed} total`),
+            kpiCard("✅", "green_background", "Auto-Resolved", `${metrics.autoDraftedResolved} drafts`),
+            kpiCard("🏭", "orange_background", "Warehouse Knocked", `${metrics.warehouseKnocked} escalations`),
+            kpiCard("💰", "purple_background", "Affected Revenue", `$${totalRev}`),
+          ],
+        },
+      },
+      { type: "divider", divider: {} },
       {
         type: "heading_2",
         heading_2: { rich_text: richText("Executive Summary") },
       },
       {
-        type: "paragraph",
-        paragraph: { rich_text: richText(summary) },
-      },
-      {
-        type: "heading_2",
-        heading_2: { rich_text: richText("Product Volume Chart") },
-      },
-      {
-        type: "code",
-        code: {
-          language: "mermaid",
-          rich_text: richText(productChartMermaid),
+        type: "quote",
+        quote: {
+          color: "blue_background",
+          rich_text: richText(summary),
         },
       },
+      { type: "divider", divider: {} },
       {
         type: "heading_2",
-        heading_2: { rich_text: richText("Issue Category Graph") },
+        heading_2: { rich_text: richText("Visual Telemetry") },
       },
       {
-        type: "code",
-        code: {
-          language: "mermaid",
-          rich_text: richText(categoryPieMermaid),
+        type: "column_list",
+        column_list: {
+          children: [
+            {
+              type: "column",
+              column: {
+                children: [
+                  {
+                    type: "heading_3",
+                    heading_3: { rich_text: richText("Support Tickets by Product") },
+                  },
+                  {
+                    type: "code",
+                    code: {
+                      language: "mermaid",
+                      rich_text: richText(productChartMermaid),
+                    },
+                  },
+                ],
+              },
+            },
+            {
+              type: "column",
+              column: {
+                children: [
+                  {
+                    type: "heading_3",
+                    heading_3: { rich_text: richText("Issue Category Distribution") },
+                  },
+                  {
+                    type: "code",
+                    code: {
+                      language: "mermaid",
+                      rich_text: richText(categoryPieMermaid),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
         },
       },
+      { type: "divider", divider: {} },
       {
         type: "heading_2",
-        heading_2: { rich_text: richText("Every Product Analytics Breakdown") },
+        heading_2: { rich_text: richText("Product-by-Product Breakdown") },
       },
       {
         type: "table",
@@ -625,6 +896,7 @@ export class NotionService {
         title: { title: richText(`Support & Product Report — ${metrics.date}`) },
       },
       children,
+      { iconEmoji: "📑", coverUrl: REPORT_COVER_URL },
     );
   }
 }

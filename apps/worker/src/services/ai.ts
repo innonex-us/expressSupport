@@ -1,0 +1,353 @@
+import { z } from "zod";
+import {
+  DraftEmailSchema,
+  EmailTodoItemSchema,
+  IssueCategorySchema,
+  PrioritySchema,
+  TicketDecisionSchema,
+  type DailyMetrics,
+  type EmailTodoItem,
+  type ShopifyOrderSummary,
+  type ZendeskTicketPayload,
+} from "@express-supports/shared";
+import {
+  buildStorePolicyPrompt,
+  buildWarehouseDirectoryPrompt,
+  type WorkerRuntimeConfig,
+} from "../config.js";
+
+const ExtractionOutputSchema = z.object({
+  orderNumber: z.string().nullable(),
+  customerEmail: z.string().nullable(),
+});
+
+const TicketTriageOutputSchema = z.object({
+  decision: TicketDecisionSchema,
+  confidence: z.number().min(0).max(1),
+  summary: z.string(),
+  suggestedReply: z.string(),
+  issue: z
+    .object({
+      category: IssueCategorySchema,
+      reason: z.string(),
+      priority: PrioritySchema,
+    })
+    .nullable()
+    .default(null),
+  todos: z.array(EmailTodoItemSchema).max(5).optional().default([]),
+  draftEmail: DraftEmailSchema.nullable().optional().default(null),
+});
+
+const EmailTodosOutputSchema = z.object({
+  todos: z.array(EmailTodoItemSchema),
+});
+
+function extractJsonObject(raw: string): unknown {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    const firstBrace = candidate.indexOf("{");
+    const lastBrace = candidate.lastIndexOf("}");
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
+    }
+    throw new Error(`Model did not return valid JSON: ${trimmed.slice(0, 200)}`);
+  }
+}
+
+function formatEmailWithSignOff(
+  rawReply: string,
+  brandName: string,
+  signOff: string,
+): string {
+  let text = rawReply.replace(/\r\n/g, "\n").replace(/\\n/g, "\n").trim();
+
+  if (!text) {
+    return `Hello,\n\nThank you for reaching out to ${brandName}.\n\n${signOff}`;
+  }
+
+  text = text
+    .replace(
+      /(?:\n+|(?<=[.!?])\s+)(?:best\s*regards|warm\s*regards|kind\s*regards|regards|sincerely|best|thanks|thank\s+you)[,!]*\s*(?:\n[\s\S]*|\s+[A-Z][^\n]{0,80})?$/i,
+      "",
+    )
+    .trim();
+
+  text = text.replace(
+    /^((?:hi|hello|dear|good\s+(?:morning|afternoon|evening))[^,\n]{0,60},)\s+/i,
+    "$1\n\n",
+  );
+
+  const parts = text
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const normalizedParagraphs: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const block = parts[i];
+    if (i === 0 && /^(hi|hello|dear|good\s+)/i.test(block) && block.length < 70) {
+      normalizedParagraphs.push(block);
+      continue;
+    }
+    if (!block.includes("\n")) {
+      const sentences = block.split(/(?<=[.!?])\s+(?=[A-Z0-9])/);
+      if (sentences.length >= 3) {
+        for (let s = 0; s < sentences.length; s += 2) {
+          normalizedParagraphs.push(sentences.slice(s, s + 2).join(" "));
+        }
+        continue;
+      }
+    }
+    normalizedParagraphs.push(block);
+  }
+
+  return `${normalizedParagraphs.join("\n\n")}\n\n${signOff}`;
+}
+
+export class WorkerAiService {
+  constructor(private readonly cfg: WorkerRuntimeConfig) {}
+
+  private async chatCompletion(input: {
+    model: string;
+    systemPrompt: string;
+    userPrompt: string;
+    imageUrls?: string[];
+    maxTokens?: number;
+    temperature?: number;
+  }): Promise<string> {
+    if (!this.cfg.nvidiaApiKey) {
+      throw new Error("NVIDIA_API_KEY secret is not configured on the Worker.");
+    }
+
+    const hasImages = Boolean(input.imageUrls && input.imageUrls.length > 0);
+    const userContent = hasImages
+      ? [
+          { type: "text", text: input.userPrompt },
+          ...(input.imageUrls ?? []).slice(0, 4).map((url) => ({
+            type: "image_url",
+            image_url: { url },
+          })),
+        ]
+      : input.userPrompt;
+
+    const baseUrl = this.cfg.nvidiaBaseUrl.replace(/\/+$/, "");
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.cfg.nvidiaApiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: input.model,
+        temperature: input.temperature ?? 0.1,
+        max_tokens: input.maxTokens ?? 2000,
+        chat_template_kwargs: { enable_thinking: false },
+        messages: [
+          { role: "system", content: input.systemPrompt },
+          { role: "user", content: userContent },
+        ],
+      }),
+    });
+
+    if (!res.ok) {
+      throw new Error(`NVIDIA API error (${res.status}): ${await res.text()}`);
+    }
+
+    const json = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
+    };
+    const content = json.choices?.[0]?.message?.content?.trim();
+    if (!content) {
+      throw new Error(
+        `AI model ${input.model} returned empty content (finish_reason=${json.choices?.[0]?.finish_reason ?? "unknown"}).`,
+      );
+    }
+    return content;
+  }
+
+  private async chatJson<T>(
+    systemPrompt: string,
+    userPrompt: string,
+    schema: z.ZodType<T, z.ZodTypeDef, unknown>,
+    imageUrls: string[] = [],
+  ): Promise<T> {
+    const model =
+      imageUrls.length > 0 ? this.cfg.nvidiaVisionModel : this.cfg.nvidiaModel;
+    const content = await this.chatCompletion({
+      model,
+      systemPrompt: `${systemPrompt}\n\nIMPORTANT: Respond with ONLY a valid JSON object matching the requested schema. No extra prose.`,
+      userPrompt,
+      imageUrls,
+      maxTokens: 2000,
+      temperature: 0.1,
+    });
+    return schema.parse(extractJsonObject(content));
+  }
+
+  async extractLookupHints(
+    ticket: ZendeskTicketPayload,
+  ): Promise<{ orderNumber: string | null; customerEmail: string | null }> {
+    const combined = ticket.messages
+      .map((m) => m.body)
+      .concat(ticket.subject, ticket.orderNumberHint ?? "")
+      .join(" ");
+
+    const regexOrder =
+      combined.match(/order\s*#?\s*([0-9]{4,8})\b/i) ||
+      combined.match(/#([0-9]{4,8})\b/);
+
+    const fallbackOrder = ticket.orderNumberHint?.trim() || regexOrder?.[1] || null;
+    const fallbackEmail = ticket.customerEmail?.trim() || null;
+
+    if (fallbackOrder || fallbackEmail || !this.cfg.nvidiaApiKey) {
+      return { orderNumber: fallbackOrder, customerEmail: fallbackEmail };
+    }
+
+    try {
+      const result = await this.chatJson(
+        'Extract the Shopify order number and customer email from the support ticket. Return JSON: {"orderNumber": string|null, "customerEmail": string|null}.',
+        JSON.stringify({
+          subject: ticket.subject,
+          customerEmailHint: ticket.customerEmail ?? null,
+          orderNumberHint: ticket.orderNumberHint ?? null,
+          messages: ticket.messages.slice(-6),
+        }),
+        ExtractionOutputSchema,
+      );
+      return {
+        orderNumber: result.orderNumber ?? fallbackOrder,
+        customerEmail: result.customerEmail ?? fallbackEmail,
+      };
+    } catch {
+      return { orderNumber: fallbackOrder, customerEmail: fallbackEmail };
+    }
+  }
+
+  async triageTicket(
+    ticket: ZendeskTicketPayload,
+    order: ShopifyOrderSummary | null,
+  ): Promise<z.output<typeof TicketTriageOutputSchema>> {
+    const systemPrompt = `You are an e-commerce support automation specialist for ${this.cfg.brandName}.
+Analyze the customer's Zendesk ticket alongside the live Shopify order record (if found).
+
+${buildStorePolicyPrompt(this.cfg)}
+
+${buildWarehouseDirectoryPrompt()}
+
+Decision rules:
+1. "resolve": Inquiry can be answered directly from Shopify order / store playbooks without warehouse intervention.
+2. "knock_warehouse": Physical/order execution problem (packaging, damaged, missing/wrong item, stuck unfulfilled/label past normal dispatch, or marked-delivered-not-received).
+   - Tell customer we are checking with our warehouse team right now and will follow up shortly.
+   - Populate "issue" with category, concise factual reason, and priority ("High"|"Medium"|"Low").
+3. "needs_review": Order not found, ambiguous request, or complex refund/chargeback/privacy request.
+4. IMAGES: Inspect every attached image carefully and reflect findings in "summary", "issue.reason", and "suggestedReply".
+5. REPLY & EMAIL LENGTH + FORMATTING (MANDATORY):
+   - Keep BOTH "suggestedReply" and "draftEmail.body" SHORT, ACCURATE, and TARGETED — 2–4 concise sentences max (40–85 words). No bullet walls or filler.
+   - OUT-OF-STOCK RULE (MANDATORY): Check each ordered line item's "stock.available" at "${this.cfg.shopifyStockLocation}". Whenever available === 0, explicitly mention that the item/SKU is out of stock (0 available at ${this.cfg.shopifyStockLocation}) in "draftEmail.body", "summary", and "todos" — never promise an immediate reshipment of an out-of-stock item.
+   - Customer replies end on new lines with:
+Best regards,
+${this.cfg.brandName} Customer Support
+6. ACTIONABLE TODO LIST ("todos"):
+   - Create 1–4 short imperative action items based on verdict, order, ${this.cfg.shopifyStockLocation} stock, and delivery status.
+7. TARGETED DRAFT EMAIL ("draftEmail"):
+   - If decision is "knock_warehouse": set "audience": "warehouse", pick exact "to" and "cc" from Warehouse Email Directory above, subject "Order <orderNumber> (Ticket #<ticketId>) — <short issue>", and write in natural prose:
+     Hi Team,
+
+     <Customer Name>'s Order <orderNumber> (Ticket #<ticketId>) <exact delivery/order issue and duration; if ${this.cfg.shopifyStockLocation} stock is 0, state that <item/SKU> is out of stock (0 at ${this.cfg.shopifyStockLocation})>. <1 short sentence on what customer requests.>
+
+     <1 short direct sentence stating the exact action needed.>
+
+     Tracking: <tracking number>   (include ONLY if tracking exists)
+
+     Thanks,
+     ${this.cfg.agentName}
+   - If decision is "resolve" or "needs_review": set "audience": "customer", "to": customer email, short subject & 2–4 sentence body.
+
+Return ONLY JSON matching:
+{
+  "decision": "resolve" | "knock_warehouse" | "needs_review",
+  "confidence": number,
+  "summary": string,
+  "suggestedReply": string,
+  "issue": { "category": ..., "reason": string, "priority": "High"|"Medium"|"Low" } | null,
+  "todos": [{ "task": string, "priority": "High"|"Medium"|"Low", "dueDate": string|null, "reference": string, "notes": string }],
+  "draftEmail": { "audience": "warehouse"|"customer"|"internal", "to": string|null, "cc": string|null, "subject": string, "body": string } | null
+}`;
+
+    const result = await this.chatJson(
+      systemPrompt,
+      JSON.stringify({
+        ticket: {
+          ticketId: ticket.ticketId,
+          subject: ticket.subject,
+          customerName: ticket.customerName,
+          customerEmail: ticket.customerEmail,
+          imageCount: ticket.images?.length ?? 0,
+          messages: ticket.messages,
+        },
+        shopifyOrder: order,
+      }),
+      TicketTriageOutputSchema,
+      ticket.images ?? [],
+    );
+
+    const customerSignOff = `Best regards,\n${this.cfg.brandName} Customer Support`;
+    const teamSignOff = `Thanks,\n${this.cfg.agentName}`;
+
+    return {
+      ...result,
+      suggestedReply: formatEmailWithSignOff(
+        result.suggestedReply,
+        this.cfg.brandName,
+        customerSignOff,
+      ),
+      draftEmail: result.draftEmail
+        ? {
+            ...result.draftEmail,
+            body: formatEmailWithSignOff(
+              result.draftEmail.body,
+              this.cfg.brandName,
+              result.draftEmail.audience === "customer"
+                ? customerSignOff
+                : teamSignOff,
+            ),
+          }
+        : null,
+    };
+  }
+
+  async extractTodosFromEmail(email: {
+    sender: string;
+    subject: string;
+    body: string;
+    receivedAt: string;
+  }): Promise<EmailTodoItem[]> {
+    const parsed = await this.chatJson(
+      'Extract actionable todos for a store support manager from incoming emails. Ignore newsletters/spam (return {"todos": []}). Return JSON: {"todos": [{"task": string, "priority": "High"|"Medium"|"Low", "dueDate": string|null, "reference": string, "notes": string}]}',
+      JSON.stringify(email),
+      EmailTodosOutputSchema,
+    );
+    return parsed.todos;
+  }
+
+  async summarizeDay(
+    metrics: DailyMetrics,
+    ticketSummaries: string[],
+  ): Promise<string> {
+    if (!this.cfg.nvidiaApiKey || ticketSummaries.length === 0) {
+      return `Processed ${metrics.ticketsAnalyzed} tickets (${metrics.autoDraftedResolved} resolved, ${metrics.warehouseKnocked} warehouse escalations, ${metrics.issuesLogged} Notion issues) and scanned ${metrics.emailsScanned} emails (${metrics.todosCreated} todos).`;
+    }
+    return this.chatCompletion({
+      model: this.cfg.nvidiaModel,
+      systemPrompt:
+        "Write a concise 3-4 sentence daily support operations summary highlighting key packaging/delivery patterns and workload.",
+      userPrompt: JSON.stringify({ metrics, ticketSummaries }),
+      maxTokens: 300,
+      temperature: 0.2,
+    });
+  }
+}
