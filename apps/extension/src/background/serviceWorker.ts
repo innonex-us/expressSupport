@@ -551,7 +551,21 @@ chrome.runtime.onMessage.addListener(
           return callBackend("/api/debug/zendesk-dom", "POST", snapshot);
         }
         case "FETCH_IMAGE_DATA_URL": {
-          const res = await fetch(message.url, { credentials: "include" });
+          const includeCreds = (() => {
+            try {
+              const { hostname } = new URL(message.url);
+              return (
+                hostname.endsWith(".zendesk.com") ||
+                hostname.endsWith(".zdusercontent.com") ||
+                hostname.endsWith(".zendesk-attachments.com")
+              );
+            } catch {
+              return false;
+            }
+          })();
+          const res = await fetch(message.url, {
+            credentials: includeCreds ? "include" : "omit",
+          });
           if (!res.ok) {
             throw new Error(`HTTP ${res.status}`);
           }

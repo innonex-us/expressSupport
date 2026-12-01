@@ -242,11 +242,30 @@ function isAttachmentThumbnailEl(el: Element): boolean {
   );
 }
 
+function isIgnoredImageUrl(url: string): boolean {
+  return /avatar|gravatar|emoji|twemoji|zdstatic\.com\/.*\/icons?|shopifycloud\/shopify\/assets\/themes_support\//i.test(
+    url,
+  );
+}
+
+function shouldIncludeCredentials(rawUrl: string): boolean {
+  try {
+    const { hostname } = new URL(rawUrl, window.location.href);
+    return (
+      hostname.endsWith(".zendesk.com") ||
+      hostname.endsWith(".zdusercontent.com") ||
+      hostname.endsWith(".zendesk-attachments.com")
+    );
+  } catch {
+    return false;
+  }
+}
+
 function isLikelyTicketImage(img: HTMLImageElement): boolean {
   if (!isVisible(img)) return false;
   const src = (img.currentSrc || img.src || "").toLowerCase();
   if (!src || src.startsWith("data:image/svg") || src.endsWith(".svg")) return false;
-  if (/avatar|gravatar|emoji|twemoji|zdstatic\.com\/.*\/icons?/i.test(src)) return false;
+  if (isIgnoredImageUrl(src)) return false;
   if (img.closest('[data-test-id*="avatar"], .avatar, [class*="Avatar"]')) return false;
 
   if (isAttachmentThumbnailEl(img)) return true;
@@ -307,7 +326,9 @@ async function imageSrcToDataUrl(src: string): Promise<string | null> {
     return src.length <= 800_000 ? src : null;
   }
   try {
-    const res = await fetch(src, { credentials: "include" });
+    const res = await fetch(src, {
+      credentials: shouldIncludeCredentials(src) ? "include" : "omit",
+    });
     if (res.ok) {
       const blob = await res.blob();
       const scaled = await blobToScaledDataUrl(blob);
@@ -434,6 +455,7 @@ async function extractTicketImages(root: HTMLElement): Promise<string[]> {
       const href = link.href || "";
       if (
         !seenUrls.has(href) &&
+        !isIgnoredImageUrl(href) &&
         (/\/attachments\/token\//i.test(href) ||
           /\.(png|jpe?g|webp|gif)(\?|$)/i.test(href))
       ) {

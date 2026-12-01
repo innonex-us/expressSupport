@@ -9,6 +9,7 @@
     "https://*.zdusercontent.com/*",
     "https://*.zendesk-attachments.com/*",
     "https://*.amazonaws.com/*",
+    "https://cdn.shopify.com/*",
     "http://127.0.0.1:4000/*",
     "http://localhost:4000/*",
     "https://*.workers.dev/*"
