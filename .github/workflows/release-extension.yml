@@ -1,0 +1,139 @@
+name: Release Chrome Extension
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+      - "ext-v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Extension version (e.g. 1.2.0). Leave empty to use manifest.json version."
+        required: false
+        type: string
+      create_release:
+        description: "Publish a GitHub Release (in addition to workflow artifact)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build, Typecheck & Package Extension
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Resolve extension version & tag
+        id: meta
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${INPUT_VERSION}" ]]; then
+            RAW_VER="${INPUT_VERSION}"
+          elif [[ "${REF_TYPE}" == "tag" ]]; then
+            RAW_VER="${REF_NAME}"
+          else
+            RAW_VER=$(node -p "require('./apps/extension/manifest.json').version")
+          fi
+
+          # Strip leading ext-v or v prefix so Chrome manifest gets pure X.Y.Z
+          CLEAN_VER="${RAW_VER#ext-v}"
+          CLEAN_VER="${CLEAN_VER#v}"
+
+          if ! [[ "${CLEAN_VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid Chrome extension version '${CLEAN_VER}'. Must be X.Y.Z (e.g. 1.1.0)."
+            exit 1
+          fi
+
+          if [[ "${REF_TYPE}" == "tag" ]]; then
+            TAG_NAME="${REF_NAME}"
+          else
+            TAG_NAME="v${CLEAN_VER}"
+          fi
+
+          echo "version=${CLEAN_VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version=${CLEAN_VER}, tag=${TAG_NAME}"
+
+      - name: Stamp version into manifest.json & package.json
+        shell: bash
+        env:
+          EXT_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const ver = process.env.EXT_VERSION;
+            for (const file of ["apps/extension/manifest.json", "apps/extension/package.json"]) {
+              const json = JSON.parse(fs.readFileSync(file, "utf8"));
+              json.version = ver;
+              fs.writeFileSync(file, JSON.stringify(json, null, 2) + "\n");
+            }
+          '
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build & typecheck shared + extension
+        run: |
+          npm run build --workspace=@express-supports/shared
+          npm run typecheck --workspace=@express-supports/shared
+          npm run build --workspace=@express-supports/extension
+          npm run typecheck --workspace=@express-supports/extension
+
+      - name: Package Chrome Extension ZIP
+        shell: bash
+        env:
+          EXT_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          ZIP_VERSIONED="release-assets/express-supports-extension-v${EXT_VERSION}.zip"
+          ZIP_LATEST="release-assets/express-supports-extension-latest.zip"
+
+          (cd apps/extension/dist && zip -qr "../../../${ZIP_VERSIONED}" .)
+          cp "${ZIP_VERSIONED}" "${ZIP_LATEST}"
+          (cd release-assets && sha256sum *.zip > SHA256SUMS.txt)
+          ls -lh release-assets/
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: express-supports-extension-v${{ steps.meta.outputs.version }}
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag' || inputs.create_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ExpressSupports AI Extension v${{ steps.meta.outputs.version }}
+          generate_release_notes: true
+          body: |
+            ### Install / Update Chrome Extension (`v${{ steps.meta.outputs.version }}`)
+            1. Download **`express-supports-extension-v${{ steps.meta.outputs.version }}.zip`** below and unzip it.
+            2. Open `chrome://extensions` in Google Chrome and enable **Developer mode**.
+            3. Click **Load unpacked** and select the unzipped folder (or replace files in your existing unpacked folder and click **Reload**).
+          files: |
+            release-assets/express-supports-extension-v${{ steps.meta.outputs.version }}.zip
+            release-assets/express-supports-extension-latest.zip
+            release-assets/SHA256SUMS.txt

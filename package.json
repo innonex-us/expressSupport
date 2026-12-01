@@ -9,6 +9,7 @@
   "scripts": {
     "dev:backend": "npm run dev --workspace=@express-supports/backend",
     "build": "npm run build --workspace=@express-supports/shared && npm run build --workspace=@express-supports/backend && npm run build --workspace=@express-supports/extension",
+    "package:extension": "npm run build --workspace=@express-supports/shared && npm run build --workspace=@express-supports/extension && mkdir -p dist-release && (cd apps/extension/dist && zip -qr ../../../dist-release/express-supports-extension.zip .)",
     "typecheck": "npm run build --workspace=@express-supports/shared && npm run typecheck --workspace=@express-supports/shared && npm run typecheck --workspace=@express-supports/backend && npm run typecheck --workspace=@express-supports/extension"
   }
 }
