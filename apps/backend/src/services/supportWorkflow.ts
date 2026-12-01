@@ -131,27 +131,19 @@ export class SupportWorkflowService {
     ].join(" ");
 
     let resolvedDraftEmail: DraftEmail | null = null;
-    if (triage.draftEmail) {
-      if (triage.draftEmail.audience === "warehouse") {
-        const whRoute = resolveWarehouseRouting({
-          text: routingContextText,
-          issueCategory: triage.issue?.category ?? null,
-          order,
-          aiTo: triage.draftEmail.to,
-          aiCc: triage.draftEmail.cc,
-        });
-        resolvedDraftEmail = {
-          ...triage.draftEmail,
-          to: whRoute.to.join(", "),
-          cc: whRoute.cc.join(", ") || null,
-        };
-      } else {
-        resolvedDraftEmail = {
-          ...triage.draftEmail,
-          to: triage.draftEmail.to || resolvedEmail || null,
-          cc: triage.draftEmail.cc || null,
-        };
-      }
+    if (triage.draftEmail && triage.draftEmail.audience !== "customer") {
+      const whRoute = resolveWarehouseRouting({
+        text: routingContextText,
+        issueCategory: triage.issue?.category ?? null,
+        order,
+        aiTo: triage.draftEmail.to,
+        aiCc: triage.draftEmail.cc,
+      });
+      resolvedDraftEmail = {
+        ...triage.draftEmail,
+        to: whRoute.to.join(", "),
+        cc: whRoute.cc.join(", ") || null,
+      };
     }
 
     const existing = this.store.getTicketNotionState(payload.ticketId);

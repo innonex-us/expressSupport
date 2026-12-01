@@ -323,7 +323,7 @@ export const CreateEmailDraftSchema = z.object({
   cc: z.string().optional(),
   subject: z.string().min(1),
   text: z.string().min(1),
-  attachments: z.array(EmailAttachmentSchema).max(10).optional().default([]),
+  attachments: z.array(EmailAttachmentSchema).max(10).optional(),
 });
 export type CreateEmailDraftInput = z.infer<typeof CreateEmailDraftSchema>;
 
@@ -335,7 +335,7 @@ export const ExecuteTicketActionSchema = z.object({
   subject: z.string().optional(),
   issue: TicketIssueDetailsSchema.optional(),
   warehouseNotes: z.string().optional(),
-  attachments: z.array(EmailAttachmentSchema).max(10).optional().default([]),
+  attachments: z.array(EmailAttachmentSchema).max(10).optional(),
 });
 export type ExecuteTicketAction = z.infer<typeof ExecuteTicketActionSchema>;
 

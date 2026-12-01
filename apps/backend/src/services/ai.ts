@@ -333,20 +333,20 @@ ${env.BRAND_NAME} Customer Support
      - For "needs_review": e.g. verify order/refund/claim eligibility and send final confirmation to customer.
      - For "resolve": include a todo ONLY if a real follow-up is needed (e.g. monitor return tracking); otherwise return [].
    - Set "reference" to "Ticket #<ticketId> / Order <orderNumber>" (or "Ticket #<ticketId>") and keep "notes" to 1 concise factual line.
-7. TARGETED DRAFT EMAIL ("draftEmail"):
-   - Always create a short, natural, human-sounding "draftEmail" (NO bullet lists, NO robotic field labels like "Category:" or "Priority:"):
-     - If decision is "knock_warehouse": set "audience": "warehouse", pick the exact "to" and "cc" from the Warehouse Email Directory above (CA vs NJ vs Returns vs Leadership, ALWAYS including the mandatory CCs), a crisp subject like "Order <orderNumber> (Ticket #<ticketId>) — <short issue>", and write the body in this exact concise natural style:
-       Hi Team,
+7. TARGETED INTERNAL DRAFT EMAIL ("draftEmail"):
+   - ONLY create a "draftEmail" for internal / warehouse team communication (NEVER create a "draftEmail" for a customer — customer replies go ONLY in "suggestedReply").
+   - If decision is "knock_warehouse" (or internal/warehouse coordination is required): set "audience": "warehouse" (or "internal"), pick the exact "to" and "cc" from the Warehouse Email Directory above (CA vs NJ vs Returns vs Leadership, ALWAYS including the mandatory CCs), a crisp subject like "Order <orderNumber> (Ticket #<ticketId>) — <short issue>", and write the body in this exact concise natural style:
+     Hi Team,
 
-       <Customer Name>'s Order <orderNumber> (Ticket #<ticketId>) <exact delivery/order issue and duration; if ${env.SHOPIFY_STOCK_LOCATION} stock is 0, explicitly state that <item/SKU> is currently out of stock (0 at ${env.SHOPIFY_STOCK_LOCATION})>. <1 short sentence on what the customer is requesting.>
+     <Customer Name>'s Order <orderNumber> (Ticket #<ticketId>) <exact delivery/order issue and duration; if ${env.SHOPIFY_STOCK_LOCATION} stock is 0, explicitly state that <item/SKU> is currently out of stock (0 at ${env.SHOPIFY_STOCK_LOCATION})>. <1 short sentence on what the customer is requesting.>
 
-       <1 short direct sentence stating the exact action needed from the team, e.g. confirm warehouse handoff/shipping update or arrange cancellation and refund.>
+     <1 short direct sentence stating the exact action needed from the team, e.g. confirm warehouse handoff/shipping update or arrange cancellation and refund.>
 
-       Tracking: <tracking number>   (include this single line ONLY if a tracking number exists)
+     Tracking: <tracking number>   (include this single line ONLY if a tracking number exists)
 
-       Thanks,
-       ${env.AGENT_NAME}
-     - If decision is "resolve" or "needs_review": set "audience": "customer", "to": customer email (or null if unknown), "cc": null, a crisp subject like "Re: Order <orderNumber> — <topic>", and a short, accurate, targeted body (2–4 sentences max) ending with "Best regards,\\n${env.BRAND_NAME} Customer Support".
+     Thanks,
+     ${env.AGENT_NAME}
+   - If decision is "resolve" or "needs_review" and no internal/warehouse email is needed: set "draftEmail": null.
 
 Return ONLY JSON matching:
 {
@@ -365,7 +365,7 @@ Return ONLY JSON matching:
     }
   ],
   "draftEmail": {
-    "audience": "warehouse" | "customer" | "internal",
+    "audience": "warehouse" | "internal",
     "to": string | null,
     "cc": string | null,
     "subject": string,
@@ -390,15 +390,14 @@ Return ONLY JSON matching:
       ticket.images ?? [],
     );
 
-    const formattedDraftEmail = result.draftEmail
-      ? {
-          ...result.draftEmail,
-          body:
-            result.draftEmail.audience === "customer"
-              ? formatReplyWithBestRegards(result.draftEmail.body)
-              : formatTeamEmail(result.draftEmail.body),
-        }
-      : null;
+    // Never create email drafts for customers; Draft Email is strictly for internal/warehouse use
+    const formattedDraftEmail =
+      result.draftEmail && result.draftEmail.audience !== "customer"
+        ? {
+            ...result.draftEmail,
+            body: formatTeamEmail(result.draftEmail.body),
+          }
+        : null;
 
     return {
       ...result,

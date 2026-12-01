@@ -334,8 +334,9 @@ Best regards,
 ${this.cfg.brandName} Customer Support
 6. ACTIONABLE TODO LIST ("todos"):
    - Create 1–4 short imperative action items based on verdict, order, ${this.cfg.shopifyStockLocation} stock, and delivery status.
-7. TARGETED DRAFT EMAIL ("draftEmail"):
-   - If decision is "knock_warehouse": set "audience": "warehouse", pick exact "to" and "cc" from Warehouse Email Directory above, subject "Order <orderNumber> (Ticket #<ticketId>) — <short issue>", and write in natural prose:
+7. TARGETED INTERNAL DRAFT EMAIL ("draftEmail"):
+   - ONLY create a "draftEmail" for internal / warehouse team communication (NEVER create a "draftEmail" for a customer — customer replies go ONLY in "suggestedReply").
+   - If decision is "knock_warehouse" (or internal/warehouse coordination is required): set "audience": "warehouse" (or "internal"), pick exact "to" and "cc" from Warehouse Email Directory above, subject "Order <orderNumber> (Ticket #<ticketId>) — <short issue>", and write in natural prose:
      Hi Team,
 
      <Customer Name>'s Order <orderNumber> (Ticket #<ticketId>) <exact delivery/order issue and duration; if ${this.cfg.shopifyStockLocation} stock is 0, state that <item/SKU> is out of stock (0 at ${this.cfg.shopifyStockLocation})>. <1 short sentence on what customer requests.>
@@ -346,7 +347,7 @@ ${this.cfg.brandName} Customer Support
 
      Thanks,
      ${this.cfg.agentName}
-   - If decision is "resolve" or "needs_review": set "audience": "customer", "to": customer email, short subject & 2–4 sentence body.
+   - If decision is "resolve" or "needs_review" and no internal/warehouse email is needed: set "draftEmail": null.
 
 Return ONLY JSON matching:
 {
@@ -356,7 +357,7 @@ Return ONLY JSON matching:
   "suggestedReply": string,
   "issue": { "category": "Packaging" | "Delivery" | "Missing Item" | "Damaged" | "Wrong Item" | "Other", "reason": string, "priority": "High" | "Medium" | "Low" } | null,
   "todos": [{ "task": string, "priority": "High"|"Medium"|"Low", "dueDate": string|null, "reference": string, "notes": string }],
-  "draftEmail": { "audience": "warehouse"|"customer"|"internal", "to": string|null, "cc": string|null, "subject": string, "body": string } | null
+  "draftEmail": { "audience": "warehouse"|"internal", "to": string|null, "cc": string|null, "subject": string, "body": string } | null
 }`;
 
     const result = await this.chatJson(
@@ -379,6 +380,19 @@ Return ONLY JSON matching:
     const customerSignOff = `Best regards,\n${this.cfg.brandName} Customer Support`;
     const teamSignOff = `Thanks,\n${this.cfg.agentName}`;
 
+    // Never create email drafts for customers; Draft Email is strictly for internal/warehouse use
+    const internalDraftEmail =
+      result.draftEmail && result.draftEmail.audience !== "customer"
+        ? {
+            ...result.draftEmail,
+            body: formatEmailWithSignOff(
+              result.draftEmail.body,
+              this.cfg.brandName,
+              teamSignOff,
+            ),
+          }
+        : null;
+
     return {
       ...result,
       suggestedReply: formatEmailWithSignOff(
@@ -386,18 +400,7 @@ Return ONLY JSON matching:
         this.cfg.brandName,
         customerSignOff,
       ),
-      draftEmail: result.draftEmail
-        ? {
-            ...result.draftEmail,
-            body: formatEmailWithSignOff(
-              result.draftEmail.body,
-              this.cfg.brandName,
-              result.draftEmail.audience === "customer"
-                ? customerSignOff
-                : teamSignOff,
-            ),
-          }
-        : null,
+      draftEmail: internalDraftEmail,
     };
   }
 
