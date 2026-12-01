@@ -2,31 +2,29 @@ name: Release Chrome Extension
 
 on:
   push:
-    tags:
-      - "v*.*.*"
-      - "ext-v*.*.*"
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       version:
-        description: "Extension version (e.g. 1.2.0). Leave empty to use manifest.json version."
+        description: "Optional explicit version (e.g. 1.2.0). Leave empty to auto-increment patch."
         required: false
         type: string
-      create_release:
-        description: "Publish a GitHub Release (in addition to workflow artifact)"
-        required: false
-        default: true
-        type: boolean
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-extension-main
+  cancel-in-progress: false
+
 jobs:
   build-and-release:
-    name: Build, Typecheck & Package Extension
+    name: Auto-Version, Build & Release Extension
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (with tags)
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -37,41 +35,49 @@ jobs:
           node-version: "24"
           cache: "npm"
 
-      - name: Resolve extension version & tag
+      - name: Resolve next extension version
         id: meta
         shell: bash
         env:
           INPUT_VERSION: ${{ inputs.version }}
-          REF_NAME: ${{ github.ref_name }}
-          REF_TYPE: ${{ github.ref_type }}
         run: |
           set -euo pipefail
+
+          MANIFEST_VER=$(node -p "require('./apps/extension/manifest.json').version")
+
           if [[ -n "${INPUT_VERSION}" ]]; then
-            RAW_VER="${INPUT_VERSION}"
-          elif [[ "${REF_TYPE}" == "tag" ]]; then
-            RAW_VER="${REF_NAME}"
+            NEXT_VER="${INPUT_VERSION#v}"
           else
-            RAW_VER=$(node -p "require('./apps/extension/manifest.json').version")
+            LATEST_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)
+            if [[ -z "${LATEST_TAG}" ]]; then
+              # First release uses manifest.json version
+              NEXT_VER="${MANIFEST_VER}"
+            else
+              LATEST_VER="${LATEST_TAG#v}"
+              # Pick whichever is higher between manifest.json and latest tag, bumping patch if <= latest tag
+              NEXT_VER=$(node -e '
+                const parse = (v) => v.split(".").map(Number);
+                const cmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+                const m = parse(process.argv[1]);
+                const t = parse(process.argv[2]);
+                if (cmp(m, t) > 0) {
+                  console.log(m.join("."));
+                } else {
+                  console.log(`${t[0]}.${t[1]}.${t[2] + 1}`);
+                }
+              ' "${MANIFEST_VER}" "${LATEST_VER}")
+            fi
           fi
 
-          # Strip leading ext-v or v prefix so Chrome manifest gets pure X.Y.Z
-          CLEAN_VER="${RAW_VER#ext-v}"
-          CLEAN_VER="${CLEAN_VER#v}"
-
-          if ! [[ "${CLEAN_VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Invalid Chrome extension version '${CLEAN_VER}'. Must be X.Y.Z (e.g. 1.1.0)."
+          if ! [[ "${NEXT_VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid Chrome extension version '${NEXT_VER}'. Must be X.Y.Z."
             exit 1
           fi
 
-          if [[ "${REF_TYPE}" == "tag" ]]; then
-            TAG_NAME="${REF_NAME}"
-          else
-            TAG_NAME="v${CLEAN_VER}"
-          fi
-
-          echo "version=${CLEAN_VER}" >> "$GITHUB_OUTPUT"
+          TAG_NAME="v${NEXT_VER}"
+          echo "version=${NEXT_VER}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
-          echo "Resolved version=${CLEAN_VER}, tag=${TAG_NAME}"
+          echo "Releasing extension version=${NEXT_VER} (${TAG_NAME})"
 
       - name: Stamp version into manifest.json & package.json
         shell: bash
@@ -121,18 +127,18 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: Publish GitHub Release
-        if: github.ref_type == 'tag' || inputs.create_release == true
+      - name: Create Git tag & publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: ExpressSupports AI Extension v${{ steps.meta.outputs.version }}
           generate_release_notes: true
           body: |
             ### Install / Update Chrome Extension (`v${{ steps.meta.outputs.version }}`)
             1. Download **`express-supports-extension-v${{ steps.meta.outputs.version }}.zip`** below and unzip it.
             2. Open `chrome://extensions` in Google Chrome and enable **Developer mode**.
-            3. Click **Load unpacked** and select the unzipped folder (or replace files in your existing unpacked folder and click **Reload**).
+            3. Click **Load unpacked** and select the unzipped folder (or overwrite your existing unpacked folder and click **Reload**).
           files: |
             release-assets/express-supports-extension-v${{ steps.meta.outputs.version }}.zip
             release-assets/express-supports-extension-latest.zip
