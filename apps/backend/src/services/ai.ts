@@ -13,6 +13,7 @@ import {
 } from "@express-supports/shared";
 import { env } from "../config/env.js";
 import { buildStorePolicyPrompt } from "../config/supportPolicy.js";
+import { buildWarehouseDirectoryPrompt } from "../config/warehouseContacts.js";
 
 const ExtractionOutputSchema = z.object({
   orderNumber: z.string().nullable(),
@@ -240,6 +241,8 @@ Analyze the customer's Zendesk ticket alongside the live Shopify order record (i
 
 ${buildStorePolicyPrompt()}
 
+${buildWarehouseDirectoryPrompt()}
+
 Decision rules:
 1. "resolve": Use when the inquiry can be answered directly from the Shopify order or the store playbooks above without warehouse intervention (e.g., providing return/exchange instructions, providing tracking numbers/URLs, confirming delivery/payment status). Draft a polite, clear, ready-to-send customer reply with exact order/tracking facts and sign off cleanly.
 2. "knock_warehouse": Use when there is ANY physical/order execution problem — such as packaging issue, damaged product, missing item, wrong item sent, stuck unfulfilled order past normal dispatch, or delivery failure/marked-delivered-not-received requiring warehouse check.
@@ -265,7 +268,7 @@ ${env.BRAND_NAME} Customer Support
    - Set "reference" to "Ticket #<ticketId> / Order <orderNumber>" (or "Ticket #<ticketId>") and keep "notes" to 1 concise factual line.
 7. TARGETED DRAFT EMAIL ("draftEmail"):
    - Always create a short, natural, human-sounding "draftEmail" (NO bullet lists, NO robotic field labels like "Category:" or "Priority:"):
-     - If decision is "knock_warehouse": set "audience": "warehouse", "to": null, "cc": null, a crisp subject like "Order <orderNumber> (Ticket #<ticketId>) — <short issue>", and write the body in this exact concise natural style:
+     - If decision is "knock_warehouse": set "audience": "warehouse", pick the exact "to" and "cc" from the Warehouse Email Directory above (CA vs NJ vs Returns vs Leadership, ALWAYS including the mandatory CCs), a crisp subject like "Order <orderNumber> (Ticket #<ticketId>) — <short issue>", and write the body in this exact concise natural style:
        Hi Team,
 
        <Customer Name>'s Order <orderNumber> (Ticket #<ticketId>) <exact delivery/order issue and duration; if ${env.SHOPIFY_STOCK_LOCATION} stock is 0, explicitly state that <item/SKU> is currently out of stock (0 at ${env.SHOPIFY_STOCK_LOCATION})>. <1 short sentence on what the customer is requesting.>

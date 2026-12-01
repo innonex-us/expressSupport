@@ -9,6 +9,7 @@ import type {
   ZendeskTicketPayload,
 } from "@express-supports/shared";
 import { env } from "../config/env.js";
+import { resolveWarehouseRouting } from "../config/warehouseContacts.js";
 import { SupportStore } from "../db/sqlite.js";
 import { NvidiaAiService } from "./ai.js";
 import { createEmailProvider, type EmailProvider } from "./email/index.js";
@@ -121,22 +122,37 @@ export class SupportWorkflowService {
       issueCategory,
     });
 
-    const todos = triage.todos ?? [];
-    const resolvedDraftEmail: DraftEmail | null = triage.draftEmail
-      ? {
+    const todos = [...(triage.todos ?? [])];
+    const routingContextText = [
+      payload.subject,
+      triage.summary,
+      triage.issue?.reason ?? "",
+      ...payload.messages.slice(-4).map((m) => m.body),
+    ].join(" ");
+
+    let resolvedDraftEmail: DraftEmail | null = null;
+    if (triage.draftEmail) {
+      if (triage.draftEmail.audience === "warehouse") {
+        const whRoute = resolveWarehouseRouting({
+          text: routingContextText,
+          issueCategory: triage.issue?.category ?? null,
+          order,
+          aiTo: triage.draftEmail.to,
+          aiCc: triage.draftEmail.cc,
+        });
+        resolvedDraftEmail = {
           ...triage.draftEmail,
-          to:
-            triage.draftEmail.to ||
-            (triage.draftEmail.audience === "warehouse"
-              ? env.WAREHOUSE_EMAIL.join(", ") || null
-              : resolvedEmail || null),
-          cc:
-            triage.draftEmail.cc ||
-            (triage.draftEmail.audience === "warehouse"
-              ? env.WAREHOUSE_CC_EMAILS.join(", ") || null
-              : null),
-        }
-      : null;
+          to: whRoute.to.join(", "),
+          cc: whRoute.cc.join(", ") || null,
+        };
+      } else {
+        resolvedDraftEmail = {
+          ...triage.draftEmail,
+          to: triage.draftEmail.to || resolvedEmail || null,
+          cc: triage.draftEmail.cc || null,
+        };
+      }
+    }
 
     const existing = this.store.getTicketNotionState(payload.ticketId);
     let notionTrackerUrl: string | null = null;
@@ -412,12 +428,16 @@ export class SupportWorkflowService {
       notionIssueUrl = saved.url;
     }
 
-    if (isKnock && env.WAREHOUSE_EMAIL.length > 0 && this.email.isConfigured()) {
+    if (isKnock && this.email.isConfigured()) {
       const orderRef = payload.orderNumber ?? "Unknown Order";
       const customerRef = payload.customerEmail ? ` (${payload.customerEmail})` : "";
+      const whRoute = resolveWarehouseRouting({
+        text: `${payload.subject ?? ""} ${issue.reason} ${payload.warehouseNotes ?? ""}`,
+        issueCategory: issue.category,
+      });
       await this.email.sendEmail({
-        to: env.WAREHOUSE_EMAIL,
-        cc: env.WAREHOUSE_CC_EMAILS,
+        to: whRoute.to,
+        cc: whRoute.cc,
         subject: `Order ${orderRef} (Ticket #${payload.ticketId}) — ${issue.category}`,
         text: [
           `Hi Team,`,

@@ -551,9 +551,11 @@ class SidebarController {
     }
     if (this.analysis?.draftEmail) {
       const toEl = document.getElementById("draft-email-to") as HTMLInputElement | null;
+      const ccEl = document.getElementById("draft-email-cc") as HTMLInputElement | null;
       const subjectEl = document.getElementById("draft-email-subject") as HTMLInputElement | null;
       const bodyEl = document.getElementById("draft-email-body") as HTMLTextAreaElement | null;
       if (toEl) this.analysis.draftEmail.to = toEl.value.trim() || null;
+      if (ccEl) this.analysis.draftEmail.cc = ccEl.value.trim() || null;
       if (subjectEl) this.analysis.draftEmail.subject = subjectEl.value;
       if (bodyEl) this.analysis.draftEmail.body = bodyEl.value;
     }
@@ -900,11 +902,10 @@ class SidebarController {
                   <span>To</span>
                   <input id="draft-email-to" class="mono" type="text" value="${escapeHtml(draft.to ?? "")}" placeholder="recipient@example.com" />
                 </label>
-                ${
-                  draft.cc
-                    ? `<div class="draft-email-cc">CC: <span class="mono">${escapeHtml(draft.cc)}</span></div>`
-                    : ""
-                }
+                <label class="field-label">
+                  <span>CC</span>
+                  <input id="draft-email-cc" class="mono" type="text" value="${escapeHtml(draft.cc ?? "")}" placeholder="Optional CC recipients" />
+                </label>
                 <label class="field-label">
                   <span>Subject</span>
                   <input id="draft-email-subject" type="text" value="${escapeHtml(draft.subject)}" />
@@ -1508,6 +1509,7 @@ class SidebarController {
     document.getElementById("btn-copy-email-draft")?.addEventListener("click", () => void this.handleCopyEmailDraft());
     document.getElementById("btn-save-email-draft")?.addEventListener("click", () => void this.handleSaveEmailDraft());
     document.getElementById("draft-email-to")?.addEventListener("input", () => this.syncDraftFromDom());
+    document.getElementById("draft-email-cc")?.addEventListener("input", () => this.syncDraftFromDom());
     document.getElementById("draft-email-subject")?.addEventListener("input", () => this.syncDraftFromDom());
     document.getElementById("draft-email-body")?.addEventListener("input", () => this.syncDraftFromDom());
     this.root
