@@ -8,7 +8,7 @@ import { SupportWorkflowService } from "./services/supportWorkflow.js";
 async function main(): Promise<void> {
   const app = Fastify({
     logger: true,
-    bodyLimit: 10 * 1024 * 1024,
+    bodyLimit: 15 * 1024 * 1024,
   });
 
   await app.register(cors, {

@@ -1,3 +1,5 @@
+import type { EmailAttachment } from "@express-supports/shared";
+
 export interface InboundEmail {
   id: string;
   sender: string;
@@ -11,6 +13,7 @@ export interface OutboundEmailInput {
   cc?: string | string[];
   subject: string;
   text: string;
+  attachments?: EmailAttachment[];
 }
 
 export function normalizeRecipients(value?: string | string[]): string[] {

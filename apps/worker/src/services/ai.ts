@@ -21,21 +21,99 @@ const ExtractionOutputSchema = z.object({
   customerEmail: z.string().nullable(),
 });
 
+function normalizeConfidence(val: unknown): number {
+  const num = typeof val === "number" ? val : Number(val);
+  if (Number.isNaN(num)) return 0.8;
+  const scaled = num > 1 ? num / 100 : num;
+  return Math.max(0, Math.min(1, scaled));
+}
+
+function normalizeIssueCategory(
+  val: unknown,
+): z.infer<typeof IssueCategorySchema> {
+  const s = String(val ?? "").trim().toLowerCase();
+  if (s === "packaging" || s.includes("packag") || s.includes("box")) return "Packaging";
+  if (
+    s === "delivery" ||
+    s.includes("deliver") ||
+    s.includes("ship") ||
+    s.includes("track") ||
+    s.includes("unfulfill") ||
+    s.includes("stuck") ||
+    s.includes("delay") ||
+    s.includes("lost") ||
+    s.includes("transit") ||
+    s.includes("carrier") ||
+    s.includes("awaiting")
+  ) {
+    return "Delivery";
+  }
+  if (s === "missing item" || s.includes("missing") || s.includes("short")) {
+    return "Missing Item";
+  }
+  if (
+    s === "damaged" ||
+    s.includes("damag") ||
+    s.includes("defect") ||
+    s.includes("broken") ||
+    s.includes("torn")
+  ) {
+    return "Damaged";
+  }
+  if (s === "wrong item" || s.includes("wrong") || s.includes("incorrect")) {
+    return "Wrong Item";
+  }
+  return "Other";
+}
+
+function normalizePriority(val: unknown): z.infer<typeof PrioritySchema> {
+  const s = String(val ?? "").trim().toLowerCase();
+  if (s === "high" || s === "urgent" || s === "critical") return "High";
+  if (s === "low") return "Low";
+  return "Medium";
+}
+
+function normalizeDecision(val: unknown): z.infer<typeof TicketDecisionSchema> {
+  const s = String(val ?? "").trim().toLowerCase();
+  if (s === "resolve" || s === "resolved") return "resolve";
+  if (s.includes("warehouse") || s.includes("escalat")) return "knock_warehouse";
+  return "needs_review";
+}
+
+const NormalizedPrioritySchema = z.preprocess(normalizePriority, PrioritySchema);
+
+const NormalizedTodoSchema = z.object({
+  task: z.string(),
+  priority: NormalizedPrioritySchema,
+  dueDate: z.string().nullable().optional().default(null),
+  reference: z.string().optional().default(""),
+  notes: z.string().optional().default(""),
+});
+
+const NormalizedDraftEmailSchema = DraftEmailSchema.extend({
+  audience: z.preprocess((v) => {
+    const s = String(v ?? "").trim().toLowerCase();
+    if (s === "warehouse") return "warehouse";
+    if (s === "internal") return "internal";
+    return "customer";
+  }, z.enum(["warehouse", "customer", "internal"])),
+});
+
 const TicketTriageOutputSchema = z.object({
-  decision: TicketDecisionSchema,
-  confidence: z.number().min(0).max(1),
+  decision: z.preprocess(normalizeDecision, TicketDecisionSchema),
+  confidence: z.preprocess(normalizeConfidence, z.number().min(0).max(1)),
   summary: z.string(),
   suggestedReply: z.string(),
   issue: z
     .object({
-      category: IssueCategorySchema,
+      category: z.preprocess(normalizeIssueCategory, IssueCategorySchema),
       reason: z.string(),
-      priority: PrioritySchema,
+      priority: NormalizedPrioritySchema,
     })
     .nullable()
     .default(null),
-  todos: z.array(EmailTodoItemSchema).max(5).optional().default([]),
-  draftEmail: DraftEmailSchema.nullable().optional().default(null),
+  todos: z.array(NormalizedTodoSchema).max(6).optional().default([]),
+  draftEmail: NormalizedDraftEmailSchema.nullable().optional().default(null),
 });
 
 const EmailTodosOutputSchema = z.object({
@@ -273,7 +351,7 @@ ${this.cfg.brandName} Customer Support
 Return ONLY JSON matching:
 {
   "decision": "resolve" | "knock_warehouse" | "needs_review",
-  "confidence": number,
+  "confidence": number (0.0 to 1.0, e.g. 0.95),
   "summary": string,
   "suggestedReply": string,
   "issue": { "category": "Packaging" | "Delivery" | "Missing Item" | "Damaged" | "Wrong Item" | "Other", "reason": string, "priority": "High" | "Medium" | "Low" } | null,

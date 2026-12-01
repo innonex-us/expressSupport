@@ -261,11 +261,69 @@ export const TicketAnalysisResultSchema = z.object({
 });
 export type TicketAnalysisResult = z.infer<typeof TicketAnalysisResultSchema>;
 
+export const EmailAttachmentSchema = z.object({
+  filename: z.string().min(1),
+  mimeType: z.string().min(1).default("image/jpeg"),
+  dataUrl: z.string().min(1),
+});
+export type EmailAttachment = z.infer<typeof EmailAttachmentSchema>;
+
+export function parseAttachmentDataUrl(attachment: EmailAttachment): {
+  filename: string;
+  mimeType: string;
+  base64: string;
+} | null {
+  const raw = attachment.dataUrl.trim();
+  if (!raw) return null;
+
+  const match = raw.match(/^data:([^;,]+);base64,([\s\S]+)$/i);
+  const mimeType = (match?.[1] || attachment.mimeType || "image/jpeg").trim();
+  const base64 = (match ? match[2] : raw).replace(/\s+/g, "");
+  if (!base64) return null;
+
+  const safeName = attachment.filename
+    .replace(/[\r\n"\\/]+/g, "_")
+    .trim();
+
+  return {
+    filename: safeName || "attachment.jpg",
+    mimeType,
+    base64,
+  };
+}
+
+export function dataUrlsToEmailAttachments(
+  dataUrls: string[],
+  prefix = "ticket-image",
+): EmailAttachment[] {
+  const out: EmailAttachment[] = [];
+  for (let i = 0; i < dataUrls.length; i++) {
+    const dataUrl = dataUrls[i];
+    if (!dataUrl || !dataUrl.startsWith("data:")) continue;
+    const mimeMatch = dataUrl.match(/^data:([^;,]+);base64,/i);
+    const mimeType = (mimeMatch?.[1] || "image/jpeg").toLowerCase();
+    const ext = mimeType.includes("png")
+      ? "png"
+      : mimeType.includes("webp")
+        ? "webp"
+        : mimeType.includes("gif")
+          ? "gif"
+          : "jpg";
+    out.push({
+      filename: `${prefix}-${i + 1}.${ext}`,
+      mimeType,
+      dataUrl,
+    });
+  }
+  return out;
+}
+
 export const CreateEmailDraftSchema = z.object({
   to: z.string().min(1),
   cc: z.string().optional(),
   subject: z.string().min(1),
   text: z.string().min(1),
+  attachments: z.array(EmailAttachmentSchema).max(10).optional().default([]),
 });
 export type CreateEmailDraftInput = z.infer<typeof CreateEmailDraftSchema>;
 
@@ -277,6 +335,7 @@ export const ExecuteTicketActionSchema = z.object({
   subject: z.string().optional(),
   issue: TicketIssueDetailsSchema.optional(),
   warehouseNotes: z.string().optional(),
+  attachments: z.array(EmailAttachmentSchema).max(10).optional().default([]),
 });
 export type ExecuteTicketAction = z.infer<typeof ExecuteTicketActionSchema>;
 

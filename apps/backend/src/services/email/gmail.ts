@@ -1,3 +1,4 @@
+import { parseAttachmentDataUrl } from "@express-supports/shared";
 import { google } from "googleapis";
 import { ImapFlow } from "imapflow";
 import nodemailer from "nodemailer";
@@ -9,6 +10,16 @@ import {
   type InboundEmail,
   type OutboundEmailInput,
 } from "./types.js";
+
+function wrapBase64(b64: string): string {
+  return b64.replace(/.{1,76}/g, "$&\r\n").trimEnd();
+}
+
+function encodeMimeSubject(subject: string): string {
+  return /^[\x20-\x7E]*$/.test(subject)
+    ? subject
+    : `=?UTF-8?B?${Buffer.from(subject, "utf8").toString("base64")}?=`;
+}
 
 function decodeBase64Url(data: string): string {
   const normalized = data.replace(/-/g, "+").replace(/_/g, "/");
@@ -108,18 +119,54 @@ export class GmailProvider implements EmailProvider {
       throw new Error("At least one recipient is required in 'to'.");
     }
 
-    const rawLines = [
+    const parsedAttachments = (input.attachments ?? [])
+      .map(parseAttachmentDataUrl)
+      .filter((a): a is NonNullable<typeof a> => a !== null);
+
+    const headers = [
       `From: ${fromHeader}`,
       `To: ${toList.join(", ")}`,
       ...(ccList.length > 0 ? [`Cc: ${ccList.join(", ")}`] : []),
-      `Subject: ${input.subject}`,
+      `Subject: ${encodeMimeSubject(input.subject)}`,
       `Date: ${new Date().toUTCString()}`,
       "MIME-Version: 1.0",
-      "Content-Type: text/plain; charset=UTF-8",
-      "",
-      input.text,
     ];
-    return rawLines.join("\r\n");
+
+    if (parsedAttachments.length === 0) {
+      return [
+        ...headers,
+        "Content-Type: text/plain; charset=UTF-8",
+        "Content-Transfer-Encoding: base64",
+        "",
+        wrapBase64(Buffer.from(input.text, "utf8").toString("base64")),
+      ].join("\r\n");
+    }
+
+    const boundary = `es_mime_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    const lines: string[] = [
+      ...headers,
+      `Content-Type: multipart/mixed; boundary="${boundary}"`,
+      "",
+      `--${boundary}`,
+      "Content-Type: text/plain; charset=UTF-8",
+      "Content-Transfer-Encoding: base64",
+      "",
+      wrapBase64(Buffer.from(input.text, "utf8").toString("base64")),
+    ];
+
+    for (const att of parsedAttachments) {
+      lines.push(
+        `--${boundary}`,
+        `Content-Type: ${att.mimeType}; name="${att.filename}"`,
+        `Content-Disposition: attachment; filename="${att.filename}"`,
+        "Content-Transfer-Encoding: base64",
+        "",
+        wrapBase64(att.base64),
+      );
+    }
+
+    lines.push(`--${boundary}--`, "");
+    return lines.join("\r\n");
   }
 
   private encodeRawMessage(input: OutboundEmailInput): string {
@@ -238,12 +285,25 @@ export class GmailProvider implements EmailProvider {
           pass: env.GMAIL_APP_PASSWORD,
         },
       });
+      const parsedAttachments = (input.attachments ?? [])
+        .map(parseAttachmentDataUrl)
+        .filter((a): a is NonNullable<typeof a> => a !== null);
+
       await transporter.sendMail({
         from: env.EMAIL_FROM || user,
         to: toList.join(", "),
         ...(ccList.length > 0 ? { cc: ccList.join(", ") } : {}),
         subject: input.subject,
         text: input.text,
+        ...(parsedAttachments.length > 0
+          ? {
+              attachments: parsedAttachments.map((a) => ({
+                filename: a.filename,
+                content: Buffer.from(a.base64, "base64"),
+                contentType: a.mimeType,
+              })),
+            }
+          : {}),
       });
       return;
     }

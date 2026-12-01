@@ -1,3 +1,4 @@
+import { parseAttachmentDataUrl } from "@express-supports/shared";
 import { env } from "../../config/env.js";
 import {
   normalizeRecipients,
@@ -98,6 +99,16 @@ export class OutlookProvider implements EmailProvider {
       throw new Error("At least one recipient is required in 'to'.");
     }
 
+    const graphAttachments = (input.attachments ?? [])
+      .map(parseAttachmentDataUrl)
+      .filter((a): a is NonNullable<typeof a> => a !== null)
+      .map((a) => ({
+        "@odata.type": "#microsoft.graph.fileAttachment",
+        name: a.filename,
+        contentType: a.mimeType,
+        contentBytes: a.base64,
+      }));
+
     const res = await fetch("https://graph.microsoft.com/v1.0/me/sendMail", {
       method: "POST",
       headers: {
@@ -116,6 +127,7 @@ export class OutlookProvider implements EmailProvider {
                 })),
               }
             : {}),
+          ...(graphAttachments.length > 0 ? { attachments: graphAttachments } : {}),
         },
         saveToSentItems: true,
       }),
@@ -134,6 +146,16 @@ export class OutlookProvider implements EmailProvider {
       throw new Error("At least one recipient is required in 'to'.");
     }
 
+    const graphAttachments = (input.attachments ?? [])
+      .map(parseAttachmentDataUrl)
+      .filter((a): a is NonNullable<typeof a> => a !== null)
+      .map((a) => ({
+        "@odata.type": "#microsoft.graph.fileAttachment",
+        name: a.filename,
+        contentType: a.mimeType,
+        contentBytes: a.base64,
+      }));
+
     const res = await fetch("https://graph.microsoft.com/v1.0/me/messages", {
       method: "POST",
       headers: {
@@ -151,6 +173,7 @@ export class OutlookProvider implements EmailProvider {
               })),
             }
           : {}),
+        ...(graphAttachments.length > 0 ? { attachments: graphAttachments } : {}),
       }),
     });
 
