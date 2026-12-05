@@ -4,6 +4,10 @@ on:
   push:
     branches:
       - main
+    paths:
+      - "apps/extension/**"
+      - "packages/shared/**"
+      - ".github/workflows/release-extension.yml"
   workflow_dispatch:
     inputs:
       version:
@@ -20,7 +24,7 @@ concurrency:
 
 jobs:
   build-and-release:
-    name: Auto-Version, Build & Release Extension
+    name: Build & Release Chrome Extension Only
     runs-on: ubuntu-latest
 
     steps:
@@ -46,15 +50,14 @@ jobs:
           MANIFEST_VER=$(node -p "require('./apps/extension/manifest.json').version")
 
           if [[ -n "${INPUT_VERSION}" ]]; then
-            NEXT_VER="${INPUT_VERSION#v}"
+            NEXT_VER="${INPUT_VERSION#ext-v}"
+            NEXT_VER="${NEXT_VER#v}"
           else
-            LATEST_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)
+            LATEST_TAG=$(git tag -l 'ext-v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)
             if [[ -z "${LATEST_TAG}" ]]; then
-              # First release uses manifest.json version
               NEXT_VER="${MANIFEST_VER}"
             else
-              LATEST_VER="${LATEST_TAG#v}"
-              # Pick whichever is higher between manifest.json and latest tag, bumping patch if <= latest tag
+              LATEST_VER="${LATEST_TAG#ext-v}"
               NEXT_VER=$(node -e '
                 const parse = (v) => v.split(".").map(Number);
                 const cmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
@@ -74,10 +77,10 @@ jobs:
             exit 1
           fi
 
-          TAG_NAME="v${NEXT_VER}"
+          TAG_NAME="ext-v${NEXT_VER}"
           echo "version=${NEXT_VER}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
-          echo "Releasing extension version=${NEXT_VER} (${TAG_NAME})"
+          echo "Releasing extension-only version=${NEXT_VER} (${TAG_NAME})"
 
       - name: Stamp version into manifest.json & package.json
         shell: bash
@@ -94,10 +97,10 @@ jobs:
             }
           '
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Install extension dependencies
+        run: npm ci --workspace=@express-supports/shared --workspace=@express-supports/extension --include-workspace-root
 
-      - name: Build & typecheck shared + extension
+      - name: Build & typecheck extension only
         run: |
           npm run build --workspace=@express-supports/shared
           npm run typecheck --workspace=@express-supports/shared
@@ -127,12 +130,12 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: Create Git tag & publish GitHub Release
+      - name: Publish Extension-Only GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: ExpressSupports AI Extension v${{ steps.meta.outputs.version }}
+          name: ExpressSupports Chrome Extension v${{ steps.meta.outputs.version }}
           generate_release_notes: true
           body: |
             ### Install / Update Chrome Extension (`v${{ steps.meta.outputs.version }}`)
