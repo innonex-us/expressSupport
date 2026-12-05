@@ -50,7 +50,6 @@ const SECRET_KEYS = [
   "NVIDIA_API_KEY",
   "NOTION_TOKEN",
   "SHOPIFY_ADMIN_TOKEN",
-  "SHOPIFY_CLIENT_ID",
   "SHOPIFY_CLIENT_SECRET",
   "SHOPIFY_OAUTH_SESSION_JSON",
   "GMAIL_APP_PASSWORD",
@@ -80,7 +79,7 @@ try {
   );
   const res = spawnSync(
     "npx",
-    ["cf", "deploy", "--secrets-file", tmpSecretsFile],
+    ["cf", "deploy", "--force", "--secrets-file", tmpSecretsFile],
     {
       cwd: workerDir,
       encoding: "utf8",
