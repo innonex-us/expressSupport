@@ -199,6 +199,15 @@ export class ShopifyService {
     string,
     { expiresAt: number; value: ShopifyOrderSummary | null }
   >();
+  private runtimeAccessToken: string | null = null;
+
+  constructor(initialToken?: string | null) {
+    this.runtimeAccessToken = initialToken || null;
+  }
+
+  setAccessToken(token: string | null): void {
+    this.runtimeAccessToken = token || null;
+  }
 
   isConfigured(): boolean {
     return Boolean(env.SHOPIFY_SHOP_DOMAIN);
@@ -208,13 +217,14 @@ export class ShopifyService {
     gql: string,
     variables: Record<string, unknown>,
   ): Promise<GraphQlOrdersResponse["data"]> {
-    if (env.SHOPIFY_ADMIN_TOKEN) {
+    const adminToken = env.SHOPIFY_ADMIN_TOKEN || this.runtimeAccessToken;
+    if (adminToken) {
       const endpoint = `https://${env.SHOPIFY_SHOP_DOMAIN}/admin/api/${env.SHOPIFY_API_VERSION}/graphql.json`;
       const res = await fetch(endpoint, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-Shopify-Access-Token": env.SHOPIFY_ADMIN_TOKEN,
+          "X-Shopify-Access-Token": adminToken,
         },
         body: JSON.stringify({ query: gql, variables }),
       });

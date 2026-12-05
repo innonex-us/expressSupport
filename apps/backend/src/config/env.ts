@@ -27,6 +27,13 @@ const EnvSchema = z.object({
 
   SHOPIFY_SHOP_DOMAIN: z.string().optional().default(""),
   SHOPIFY_ADMIN_TOKEN: z.string().optional().default(""),
+  SHOPIFY_CLIENT_ID: z.string().optional().default(""),
+  SHOPIFY_CLIENT_SECRET: z.string().optional().default(""),
+  SHOPIFY_SCOPES: z
+    .string()
+    .default(
+      "read_gift_cards,read_locations,write_products,read_products,write_inventory,read_inventory,write_orders,read_orders,write_merchant_managed_fulfillment_orders,read_merchant_managed_fulfillment_orders,read_all_orders",
+    ),
   SHOPIFY_API_VERSION: z.string().default("2026-10"),
   SHOPIFY_STOCK_LOCATION: z.string().default("CLWCA-Ecom"),
 

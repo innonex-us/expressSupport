@@ -29,6 +29,27 @@ export interface StoredShopifySession {
 export class D1SupportStore {
   constructor(private readonly db: D1Database) {}
 
+  async getShopifyAdminToken(): Promise<string | null> {
+    const row = await this.db
+      .prepare("SELECT value FROM kv_state WHERE key = ?")
+      .bind("shopify_admin_token")
+      .first<{ value: string }>();
+    return row?.value || null;
+  }
+
+  async saveShopifyAdminToken(token: string): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT INTO kv_state (key, value, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           value = excluded.value,
+           updated_at = excluded.updated_at`,
+      )
+      .bind("shopify_admin_token", token, new Date().toISOString())
+      .run();
+  }
+
   async getShopifySession(): Promise<StoredShopifySession | null> {
     const row = await this.db
       .prepare("SELECT value FROM kv_state WHERE key = ?")

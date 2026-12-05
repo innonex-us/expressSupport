@@ -158,13 +158,20 @@ export class WorkerShopifyService {
   isConfigured(): boolean {
     return Boolean(
       this.cfg.shopifyShopDomain &&
-        (this.cfg.shopifyAdminToken || this.cfg.shopifyOauthSessionJson),
+        (this.cfg.shopifyAdminToken ||
+          this.cfg.shopifyOauthSessionJson ||
+          (this.cfg.shopifyClientId && this.cfg.shopifyClientSecret)),
     );
   }
 
   private async resolveAccessToken(): Promise<string> {
     if (this.cfg.shopifyAdminToken) {
       return this.cfg.shopifyAdminToken;
+    }
+
+    const permanentToken = await this.store.getShopifyAdminToken();
+    if (permanentToken) {
+      return permanentToken;
     }
 
     let session = await this.store.getShopifySession();

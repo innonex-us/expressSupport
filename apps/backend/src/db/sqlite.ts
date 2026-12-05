@@ -101,6 +101,12 @@ export class SupportStore {
         created_at TEXT NOT NULL,
         PRIMARY KEY (ticket_id, task_key)
       );
+
+      CREATE TABLE IF NOT EXISTS kv_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
     `);
 
     this.safeAddColumn("processed_tickets", "notion_page_id TEXT");
@@ -547,5 +553,24 @@ export class SupportStore {
            synced_at = excluded.synced_at`,
       )
       .run(dateKey, reportPageId, new Date().toISOString());
+  }
+
+  getKvState(key: string): string | null {
+    const row = this.db
+      .prepare("SELECT value FROM kv_state WHERE key = ?")
+      .get(key) as { value: string } | undefined;
+    return row?.value ?? null;
+  }
+
+  saveKvState(key: string, value: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO kv_state (key, value, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           value = excluded.value,
+           updated_at = excluded.updated_at`,
+      )
+      .run(key, value, new Date().toISOString());
   }
 }

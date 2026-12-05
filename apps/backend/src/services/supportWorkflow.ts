@@ -30,7 +30,9 @@ export class SupportWorkflowService {
   constructor() {
     this.store = new SupportStore();
     this.ai = new NvidiaAiService();
-    this.shopify = new ShopifyService();
+    this.shopify = new ShopifyService(
+      this.store.getKvState("shopify_admin_token"),
+    );
     this.notion = new NotionService();
     this.email = createEmailProvider();
   }

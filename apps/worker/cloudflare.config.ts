@@ -24,6 +24,8 @@ export default defineConfig({
 			NVIDIA_MODEL: bindings.text("nvidia/nemotron-3.5-lightning-30b-a3b"),
 			NVIDIA_VISION_MODEL: bindings.text("nvidia/nemotron-3.5-super-vl-120b-a12b"),
 			SHOPIFY_SHOP_DOMAIN: bindings.text("01462a.myshopify.com"),
+			SHOPIFY_CLIENT_ID: bindings.text("637db25a0653bf4422565704c11d52e5"),
+			SHOPIFY_SCOPES: bindings.text("read_gift_cards,read_locations,write_products,read_products,write_inventory,read_inventory,write_orders,read_orders,write_merchant_managed_fulfillment_orders,read_merchant_managed_fulfillment_orders,read_all_orders"),
 			SHOPIFY_API_VERSION: bindings.text("2026-10"),
 			SHOPIFY_STOCK_LOCATION: bindings.text("CLWCA-Ecom"),
 			NOTION_ISSUES_DB_ID: bindings.text("427b6b40183381d1a6fdd661b45b0bdc"),

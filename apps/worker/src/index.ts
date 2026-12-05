@@ -207,6 +207,77 @@ app.post("/api/records/daily", async (c) => {
   return c.json(await workflow.syncDailyRecord(body.date));
 });
 
+app.get("/api/shopify/install", (c) => {
+  const cfg = getWorkerConfig(c.env);
+  if (!cfg.shopifyClientId || !cfg.shopifyShopDomain) {
+    return c.json(
+      { error: "SHOPIFY_CLIENT_ID and SHOPIFY_SHOP_DOMAIN must be configured." },
+      400,
+    );
+  }
+  const url = new URL(c.req.url);
+  const redirectUri = `${url.origin}/api/shopify/callback`;
+  const state = crypto.randomUUID();
+  const authUrl = new URL(`https://${cfg.shopifyShopDomain}/admin/oauth/authorize`);
+  authUrl.searchParams.set("client_id", cfg.shopifyClientId);
+  authUrl.searchParams.set("scope", cfg.shopifyScopes);
+  authUrl.searchParams.set("redirect_uri", redirectUri);
+  authUrl.searchParams.set("state", state);
+  return c.redirect(authUrl.toString(), 302);
+});
+
+app.get("/api/shopify/callback", async (c) => {
+  const cfg = getWorkerConfig(c.env);
+  const url = new URL(c.req.url);
+  const code = url.searchParams.get("code");
+  const shop = url.searchParams.get("shop") || cfg.shopifyShopDomain;
+
+  if (!code) {
+    return c.text("Missing OAuth 'code' parameter from Shopify.", 400);
+  }
+  if (!cfg.shopifyClientId || !cfg.shopifyClientSecret) {
+    return c.text("SHOPIFY_CLIENT_ID / SHOPIFY_CLIENT_SECRET not configured.", 500);
+  }
+
+  const tokenRes = await fetch(`https://${shop}/admin/oauth/access_token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      client_id: cfg.shopifyClientId,
+      client_secret: cfg.shopifyClientSecret,
+      code,
+    }),
+  });
+
+  if (!tokenRes.ok) {
+    return c.text(
+      `Shopify OAuth token exchange failed (${tokenRes.status}): ${await tokenRes.text()}`,
+      502,
+    );
+  }
+
+  const json = (await tokenRes.json()) as {
+    access_token?: string;
+    scope?: string;
+  };
+  if (!json.access_token) {
+    return c.text("Shopify did not return an access_token.", 502);
+  }
+
+  const workflow = new WorkerSupportWorkflow(c.env);
+  await workflow.store.saveShopifyAdminToken(json.access_token);
+
+  return c.html(
+    `<!doctype html><html><body style="font-family:system-ui;padding:32px;max-width:640px;margin:auto">
+      <h2>✅ Shopify App Connected: ${cfg.brandName}</h2>
+      <p>Store: <code>${shop}</code></p>
+      <p>Permanent Admin API token saved to Cloudflare D1.</p>
+      <p>Granted scopes: <code>${json.scope ?? ""}</code></p>
+      <p>You can close this tab and use ExpressSupports AI now.</p>
+    </body></html>`,
+  );
+});
+
 app.get("/api/erp/status", (c) => {
   return c.json({
     configured: false,

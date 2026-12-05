@@ -8,6 +8,9 @@ export interface WorkerRuntimeConfig {
   nvidiaVisionModel: string;
   shopifyShopDomain: string;
   shopifyAdminToken: string;
+  shopifyClientId: string;
+  shopifyClientSecret: string;
+  shopifyScopes: string;
   shopifyOauthSessionJson: string;
   shopifyApiVersion: string;
   shopifyStockLocation: string;
@@ -62,6 +65,13 @@ export function getWorkerConfig(env: Env): WorkerRuntimeConfig {
     nvidiaVisionModel: str(bag, "NVIDIA_VISION_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
     shopifyShopDomain: str(bag, "SHOPIFY_SHOP_DOMAIN", "01462a.myshopify.com"),
     shopifyAdminToken: str(bag, "SHOPIFY_ADMIN_TOKEN"),
+    shopifyClientId: str(bag, "SHOPIFY_CLIENT_ID"),
+    shopifyClientSecret: str(bag, "SHOPIFY_CLIENT_SECRET"),
+    shopifyScopes: str(
+      bag,
+      "SHOPIFY_SCOPES",
+      "read_gift_cards,read_locations,write_products,read_products,write_inventory,read_inventory,write_orders,read_orders,write_merchant_managed_fulfillment_orders,read_merchant_managed_fulfillment_orders,read_all_orders",
+    ),
     shopifyOauthSessionJson: str(bag, "SHOPIFY_OAUTH_SESSION_JSON"),
     shopifyApiVersion: str(bag, "SHOPIFY_API_VERSION", "2026-10"),
     shopifyStockLocation: str(bag, "SHOPIFY_STOCK_LOCATION", "CLWCA-Ecom"),

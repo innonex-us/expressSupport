@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import crypto from "node:crypto";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import {
@@ -133,6 +134,71 @@ export function registerApiRoutes(
 
   app.get("/api/records/today", async () => {
     return workflow.getTodayMetrics();
+  });
+
+  app.get("/api/shopify/install", async (request, reply) => {
+    if (!env.SHOPIFY_CLIENT_ID || !env.SHOPIFY_SHOP_DOMAIN) {
+      return reply.code(400).send({
+        error: "SHOPIFY_CLIENT_ID and SHOPIFY_SHOP_DOMAIN must be configured.",
+      });
+    }
+    const host = request.headers.host || `${env.HOST}:${env.PORT}`;
+    const proto =
+      (request.headers["x-forwarded-proto"] as string | undefined) || "http";
+    const redirectUri = `${proto}://${host}/api/shopify/callback`;
+    const authUrl = new URL(
+      `https://${env.SHOPIFY_SHOP_DOMAIN}/admin/oauth/authorize`,
+    );
+    authUrl.searchParams.set("client_id", env.SHOPIFY_CLIENT_ID);
+    authUrl.searchParams.set("scope", env.SHOPIFY_SCOPES);
+    authUrl.searchParams.set("redirect_uri", redirectUri);
+    authUrl.searchParams.set("state", crypto.randomUUID());
+    return reply.redirect(authUrl.toString());
+  });
+
+  app.get("/api/shopify/callback", async (request, reply) => {
+    const query = request.query as { code?: string; shop?: string };
+    const code = query.code;
+    const shop = query.shop || env.SHOPIFY_SHOP_DOMAIN;
+    if (!code) {
+      return reply.code(400).type("text/plain").send("Missing OAuth code.");
+    }
+    if (!env.SHOPIFY_CLIENT_ID || !env.SHOPIFY_CLIENT_SECRET) {
+      return reply
+        .code(500)
+        .type("text/plain")
+        .send("SHOPIFY_CLIENT_ID / SHOPIFY_CLIENT_SECRET not configured.");
+    }
+    const tokenRes = await fetch(`https://${shop}/admin/oauth/access_token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        client_id: env.SHOPIFY_CLIENT_ID,
+        client_secret: env.SHOPIFY_CLIENT_SECRET,
+        code,
+      }),
+    });
+    if (!tokenRes.ok) {
+      return reply
+        .code(502)
+        .type("text/plain")
+        .send(`Token exchange failed (${tokenRes.status}): ${await tokenRes.text()}`);
+    }
+    const json = (await tokenRes.json()) as { access_token?: string; scope?: string };
+    if (!json.access_token) {
+      return reply.code(502).type("text/plain").send("No access_token returned.");
+    }
+    workflow.store.saveKvState("shopify_admin_token", json.access_token);
+    workflow.shopify.setAccessToken(json.access_token);
+
+    return reply.type("text/html").send(
+      `<!doctype html><html><body style="font-family:system-ui;padding:32px;max-width:640px;margin:auto">
+        <h2>Shopify App Connected: ${env.BRAND_NAME}</h2>
+        <p>Store: <code>${shop}</code></p>
+        <p>Permanent Admin API token saved to SQLite.</p>
+        <p>Granted scopes: <code>${json.scope ?? ""}</code></p>
+      </body></html>`,
+    );
   });
 
   app.post("/api/debug/zendesk-dom", async (request, reply) => {
