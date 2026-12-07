@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -8,19 +9,28 @@ const REDIRECT_URI = "http://127.0.0.1:4001/callback";
 const SCOPES = [
   "https://www.googleapis.com/auth/gmail.readonly",
   "https://www.googleapis.com/auth/gmail.send",
+  "https://www.googleapis.com/auth/gmail.compose",
+  "https://www.googleapis.com/auth/spreadsheets",
 ];
 
+function upsertEnvKey(content: string, key: string, value: string): string {
+  const re = new RegExp(`^${key}=.*$`, "m");
+  return re.test(content)
+    ? content.replace(re, `${key}=${value}`)
+    : `${content.trimEnd()}\n${key}=${value}\n`;
+}
+
 function saveRefreshTokenToEnv(refreshToken: string): boolean {
-  const envPath = path.resolve(process.cwd(), "../../.env");
-  if (!fs.existsSync(envPath)) return false;
-  const content = fs.readFileSync(envPath, "utf8");
-  const updated = /^GMAIL_REFRESH_TOKEN=.*$/m.test(content)
-    ? content.replace(
-        /^GMAIL_REFRESH_TOKEN=.*$/m,
-        `GMAIL_REFRESH_TOKEN=${refreshToken}`,
-      )
-    : `${content.trimEnd()}\nGMAIL_REFRESH_TOKEN=${refreshToken}\n`;
-  fs.writeFileSync(envPath, updated, "utf8");
+  const candidates = [
+    path.resolve(process.cwd(), ".env"),
+    path.resolve(process.cwd(), "../../.env"),
+  ];
+  const envPath = candidates.find((p) => fs.existsSync(p));
+  if (!envPath) return false;
+  let content = fs.readFileSync(envPath, "utf8");
+  content = upsertEnvKey(content, "GMAIL_REFRESH_TOKEN", refreshToken);
+  content = upsertEnvKey(content, "GOOGLE_SHEETS_REFRESH_TOKEN", refreshToken);
+  fs.writeFileSync(envPath, content, "utf8");
   return true;
 }
 
@@ -66,14 +76,13 @@ async function main(): Promise<void> {
       res.writeHead(200, { "Content-Type": "text/html" });
       res.end(
         saved
-          ? "<h2>Gmail OAuth complete!</h2><p>GMAIL_REFRESH_TOKEN was saved automatically to .env. You can close this tab.</p>"
-          : "<h2>Gmail OAuth complete!</h2><p>Copy the refresh token from your terminal into .env and close this tab.</p>",
+          ? "<h2>Google OAuth complete!</h2><p>GMAIL_REFRESH_TOKEN and GOOGLE_SHEETS_REFRESH_TOKEN were saved automatically to .env. You can close this tab.</p>"
+          : "<h2>Google OAuth complete!</h2><p>Refresh token received. You can close this tab.</p>",
       );
       if (saved) {
-        console.log("\nSaved GMAIL_REFRESH_TOKEN automatically to .env!\n");
+        console.log("\nSaved GMAIL_REFRESH_TOKEN and GOOGLE_SHEETS_REFRESH_TOKEN automatically to .env!\n");
       } else {
-        console.log("\nAdd this to your .env file:");
-        console.log(`GMAIL_REFRESH_TOKEN=${refreshToken}\n`);
+        console.log("\nCould not locate .env file automatically.");
       }
     } catch (err) {
       res.writeHead(500);
@@ -85,9 +94,11 @@ async function main(): Promise<void> {
   });
 
   server.listen(4001, "127.0.0.1", () => {
-    console.log("1. Open this URL in Chrome and sign in with mrokonu040@gmail.com:\n");
-    console.log(authUrl);
-    console.log("\n2. Waiting for Google OAuth callback on http://127.0.0.1:4001/callback ...");
+    console.log("Opening Google OAuth consent page in your browser for mrokonu040@gmail.com (Gmail + Google Sheets)...");
+    console.log("Waiting for callback on http://127.0.0.1:4001/callback ...");
+    if (process.platform === "darwin") {
+      execFile("open", [authUrl], () => undefined);
+    }
   });
 }
 

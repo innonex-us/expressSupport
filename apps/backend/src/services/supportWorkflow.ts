@@ -19,9 +19,14 @@ import { PostgresSupportStore } from "../db/postgres.js";
 import { NvidiaAiService } from "./ai.js";
 import { createEmailProvider, type EmailProvider } from "./email/index.js";
 import {
+  extractDeliveryDateString,
+  extractOrderDateString,
   extractTrackingString,
-  formatIssueCell,
   GoogleSheetsService,
+  mapIssueToSheetDropdown,
+  mapPriorityToSheetDropdown,
+  mapResultToSheetDropdown,
+  mapTriageToSheetFollowup,
   mapTriageToSheetStatus,
 } from "./googleSheets.js";
 import { NeonAuthService } from "./neonAuth.js";
@@ -396,21 +401,19 @@ export class SupportWorkflowService {
     }
 
     if (this.sheets.isConfigured()) {
-      const sheetFollowup =
-        triage.decision === "knock_warehouse"
-          ? "Needs Warehouse"
-          : triage.decision === "needs_review"
-            ? "Follow Up Today"
-            : "None";
+      const sheetContext = `${payload.subject} ${triage.summary} ${triage.issue?.reason ?? ""}`;
       await this.sheets
         .upsertFollowupRow({
           ticketId: payload.ticketId,
           orderNumber: resolvedOrderNumber,
           trackingNumber: extractTrackingString(order),
-          issue: formatIssueCell(triage.issue, triage.summary),
-          status: mapTriageToSheetStatus(triage.decision),
-          followup: sheetFollowup,
-          result: triage.summary,
+          issue: mapIssueToSheetDropdown(triage.issue, sheetContext),
+          status: mapTriageToSheetStatus(triage.decision, order),
+          followup: mapTriageToSheetFollowup(triage.decision, order),
+          result: mapResultToSheetDropdown(order, sheetContext),
+          priority: mapPriorityToSheetDropdown(triage.issue, triage.decision),
+          orderDate: extractOrderDateString(order),
+          deliveryDate: extractDeliveryDateString(order),
         })
         .catch(() => undefined);
     }
@@ -480,17 +483,19 @@ export class SupportWorkflowService {
       });
 
       if (this.sheets.isConfigured()) {
+        const resolvedCtx = `${payload.subject ?? ""} ${payload.warehouseNotes ?? ""} ${payload.issue?.reason ?? ""}`;
         await this.sheets
           .upsertFollowupRow({
             ticketId: payload.ticketId,
             orderNumber: payload.orderNumber ?? null,
             trackingNumber: null,
-            issue: payload.issue
-              ? formatIssueCell(payload.issue, "")
-              : payload.warehouseNotes || "Resolved by Customer Support",
+            issue: mapIssueToSheetDropdown(payload.issue ?? null, resolvedCtx),
             status: "Resolved",
             followup: "Completed",
-            result: "Resolved",
+            result: mapResultToSheetDropdown(null, resolvedCtx),
+            priority: payload.issue ? mapPriorityToSheetDropdown(payload.issue) : null,
+            orderDate: null,
+            deliveryDate: null,
           })
           .catch(() => undefined);
       }
@@ -586,19 +591,20 @@ export class SupportWorkflowService {
     });
 
     if (this.sheets.isConfigured()) {
+      const actionCtx = `${payload.subject ?? ""} ${payload.warehouseNotes ?? ""} ${issue.reason}`;
       await this.sheets
         .upsertFollowupRow({
           ticketId: payload.ticketId,
           orderNumber: payload.orderNumber ?? null,
           trackingNumber: null,
-          issue: formatIssueCell(issue, ""),
+          issue: mapIssueToSheetDropdown(issue, actionCtx),
           status: isKnock ? "Escalated" : "In Progress",
-          followup,
-          result: isKnock
-            ? warehouseEmailSent
-              ? "Warehouse knocked"
-              : "Logged for warehouse"
-            : "Logged for follow-up",
+          followup: "1st Follow-up",
+          result: mapResultToSheetDropdown(null, actionCtx),
+          priority: mapPriorityToSheetDropdown(issue, isKnock ? "knock_warehouse" : "needs_review"),
+          orderDate: null,
+          deliveryDate: null,
+          advanceFollowup: isKnock,
         })
         .catch(() => undefined);
     }

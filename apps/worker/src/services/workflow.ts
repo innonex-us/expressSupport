@@ -22,8 +22,13 @@ import { NeonSupportStore } from "../db/neonStore.js";
 import { WorkerAiService } from "./ai.js";
 import { WorkerEmailService } from "./email.js";
 import {
+  extractDeliveryDateString,
+  extractOrderDateString,
   extractTrackingString,
-  formatIssueCell,
+  mapIssueToSheetDropdown,
+  mapPriorityToSheetDropdown,
+  mapResultToSheetDropdown,
+  mapTriageToSheetFollowup,
   mapTriageToSheetStatus,
   WorkerGoogleSheetsService,
 } from "./googleSheets.js";
@@ -359,24 +364,22 @@ export class WorkerSupportWorkflow {
     }
 
     if (this.sheets.isConfigured()) {
-      const sheetFollowup =
-        triage.decision === "knock_warehouse"
-          ? "Needs Warehouse"
-          : triage.decision === "needs_review"
-            ? "Follow Up Today"
-            : "None";
+      const sheetContext = `${payload.subject} ${triage.summary} ${triage.issue?.reason ?? ""}`;
       try {
         await this.sheets.upsertFollowupRow({
           ticketId: payload.ticketId,
           orderNumber: resolvedOrderNumber,
           trackingNumber: extractTrackingString(order),
-          issue: formatIssueCell(triage.issue, triage.summary),
-          status: mapTriageToSheetStatus(triage.decision),
-          followup: sheetFollowup,
-          result: triage.summary,
+          issue: mapIssueToSheetDropdown(triage.issue, sheetContext),
+          status: mapTriageToSheetStatus(triage.decision, order),
+          followup: mapTriageToSheetFollowup(triage.decision, order),
+          result: mapResultToSheetDropdown(order, sheetContext),
+          priority: mapPriorityToSheetDropdown(triage.issue, triage.decision),
+          orderDate: extractOrderDateString(order),
+          deliveryDate: extractDeliveryDateString(order),
         });
       } catch {
-        // Non-fatal until Google Sheets OAuth is authorized
+        // Non-fatal if Google Sheets API call fails transiently
       }
     }
 
@@ -441,17 +444,19 @@ export class WorkerSupportWorkflow {
       });
 
       if (this.sheets.isConfigured()) {
+        const resolvedCtx = `${payload.subject ?? ""} ${payload.warehouseNotes ?? ""} ${payload.issue?.reason ?? ""}`;
         await this.sheets
           .upsertFollowupRow({
             ticketId: payload.ticketId,
             orderNumber: payload.orderNumber ?? null,
             trackingNumber: null,
-            issue: payload.issue
-              ? formatIssueCell(payload.issue, payload.warehouseNotes || "Resolved")
-              : payload.warehouseNotes || "Resolved by Customer Support",
+            issue: mapIssueToSheetDropdown(payload.issue ?? null, resolvedCtx),
             status: "Resolved",
             followup: "Completed",
-            result: payload.warehouseNotes || "Resolved by Customer Support",
+            result: mapResultToSheetDropdown(null, resolvedCtx),
+            priority: payload.issue ? mapPriorityToSheetDropdown(payload.issue) : null,
+            orderDate: null,
+            deliveryDate: null,
           })
           .catch(() => undefined);
       }
@@ -530,24 +535,29 @@ export class WorkerSupportWorkflow {
       issueCategory: issue.category,
     });
 
+    let sheetUpdated = false;
     if (this.sheets.isConfigured()) {
-      await this.sheets
+      const actionCtx = `${payload.subject ?? ""} ${payload.warehouseNotes ?? ""} ${issue.reason}`;
+      sheetUpdated = await this.sheets
         .upsertFollowupRow({
           ticketId: payload.ticketId,
           orderNumber: payload.orderNumber ?? null,
           trackingNumber: null,
-          issue: formatIssueCell(issue, payload.warehouseNotes || issue.reason),
+          issue: mapIssueToSheetDropdown(issue, actionCtx),
           status: isKnock ? "Escalated" : "In Progress",
-          followup: isKnock ? "Needs Warehouse" : "Follow Up Today",
-          result: warehouseEmailSent
-            ? `Emailed warehouse (${this.email.name})`
-            : payload.warehouseNotes || issue.reason,
+          followup: "1st Follow-up",
+          result: mapResultToSheetDropdown(null, actionCtx),
+          priority: mapPriorityToSheetDropdown(issue, isKnock ? "knock_warehouse" : "needs_review"),
+          orderDate: null,
+          deliveryDate: null,
+          advanceFollowup: isKnock,
         })
-        .catch(() => undefined);
+        .catch(() => false);
     }
 
     const parts: string[] = [];
     if (notionIssueUrl) parts.push("Updated Notion Followup Tracker");
+    if (sheetUpdated) parts.push("Updated Google Sheet");
     if (warehouseEmailSent) parts.push(`Emailed warehouse via ${this.email.name}`);
 
     return {
