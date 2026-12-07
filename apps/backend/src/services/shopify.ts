@@ -1,6 +1,11 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import type { ShopifyOrderSummary } from "@express-supports/shared";
+import {
+  parseShopifyHttpError,
+  sanitizeErrorText,
+  ShopifyError,
+  type ShopifyOrderSummary,
+} from "@express-supports/shared";
 import { env } from "../config/env.js";
 
 const execFileAsync = promisify(execFile);
@@ -230,8 +235,21 @@ export class ShopifyService {
       });
 
       if (!res.ok) {
-        const text = await res.text();
-        throw new Error(`Shopify GraphQL error (${res.status}): ${text}`);
+        const parsedErr = parseShopifyHttpError(
+          res.status,
+          await res.text(),
+          res.headers.get("x-request-id"),
+        );
+        throw new ShopifyError({
+          code: parsedErr.code,
+          status: parsedErr.status,
+          reauthRequired: parsedErr.reauthRequired,
+          oauthError: parsedErr.oauthError,
+          requestId: parsedErr.requestId,
+          message: parsedErr.reauthRequired
+            ? `Shopify authentication failed (${parsedErr.status}: ${parsedErr.detail}). Reconnect Shopify via /api/shopify/install or update SHOPIFY_ADMIN_TOKEN.`
+            : `Shopify GraphQL error (${parsedErr.status}): ${parsedErr.detail}`,
+        });
       }
 
       const json = (await res.json()) as GraphQlOrdersResponse;
@@ -595,7 +613,7 @@ export class ShopifyService {
         };
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = sanitizeErrorText(err instanceof Error ? err.message : String(err));
       if (/access denied|read_products|read_inventory|read_locations/i.test(msg)) {
         order.stockNotice = `Grant Shopify scopes read_products, read_inventory, read_locations to view ${targetLocation} stock.`;
       } else {

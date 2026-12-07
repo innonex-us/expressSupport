@@ -27,6 +27,12 @@
   "content_scripts": [
     {
       "matches": ["https://*.zendesk.com/*"],
+      "js": ["content/networkTap.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://*.zendesk.com/*"],
       "js": ["content/index.js"],
       "run_at": "document_idle"
     }

@@ -76,6 +76,13 @@ export class D1SupportStore {
       .run();
   }
 
+  async clearShopifySession(): Promise<void> {
+    await this.db
+      .prepare("DELETE FROM kv_state WHERE key = ?")
+      .bind("shopify_oauth_session")
+      .run();
+  }
+
   async recordTicketAnalysis(input: {
     ticketId: string;
     orderNumber: string | null;

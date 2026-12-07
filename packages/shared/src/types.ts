@@ -103,8 +103,30 @@ export const ZendeskMessageSchema = z.object({
   role: z.enum(["customer", "agent", "unknown"]).default("unknown"),
   body: z.string(),
   timestamp: z.string().optional(),
+  isInternal: z.boolean().optional(),
 });
 export type ZendeskMessage = z.infer<typeof ZendeskMessageSchema>;
+
+export const PreviousTicketContextSchema = z.object({
+  ticketId: z.string(),
+  subject: z.string().default(""),
+  status: z.string().optional(),
+  createdAt: z.string().optional(),
+  updatedAt: z.string().optional(),
+  tags: z.array(z.string()).optional().default([]),
+  isFollowupSource: z.boolean().optional().default(false),
+  messages: z.array(ZendeskMessageSchema).optional().default([]),
+});
+export type PreviousTicketContext = z.infer<typeof PreviousTicketContextSchema>;
+
+export const SideConversationContextSchema = z.object({
+  id: z.string().optional(),
+  subject: z.string().default(""),
+  state: z.string().optional(),
+  participants: z.array(z.string()).optional().default([]),
+  messages: z.array(ZendeskMessageSchema).optional().default([]),
+});
+export type SideConversationContext = z.infer<typeof SideConversationContextSchema>;
 
 export const ZendeskTicketPayloadSchema = z.object({
   ticketId: z.string().min(1),
@@ -112,7 +134,12 @@ export const ZendeskTicketPayloadSchema = z.object({
   customerEmail: z.string().optional(),
   customerName: z.string().optional(),
   orderNumberHint: z.string().optional(),
+  ticketStatus: z.string().optional(),
+  ticketTags: z.array(z.string()).optional().default([]),
   messages: z.array(ZendeskMessageSchema).min(1),
+  previousTickets: z.array(PreviousTicketContextSchema).max(10).optional().default([]),
+  sideConversations: z.array(SideConversationContextSchema).max(6).optional().default([]),
+  interactionHistoryNotes: z.array(z.string()).max(20).optional().default([]),
   images: z.array(z.string()).max(6).optional().default([]),
   ticketUrl: z.string().optional(),
 });
@@ -241,6 +268,15 @@ export const DraftEmailSchema = z.object({
 });
 export type DraftEmail = z.infer<typeof DraftEmailSchema>;
 
+export const ShopifyErrorInfoSchema = z.object({
+  code: z.string(),
+  message: z.string(),
+  reauthRequired: z.boolean().optional().default(false),
+  status: z.number().nullable().optional(),
+  requestId: z.string().nullable().optional(),
+});
+export type ShopifyErrorInfoDto = z.infer<typeof ShopifyErrorInfoSchema>;
+
 export const TicketAnalysisResultSchema = z.object({
   ticketId: z.string(),
   decision: TicketDecisionSchema,
@@ -248,6 +284,7 @@ export const TicketAnalysisResultSchema = z.object({
   extractedOrderNumber: z.string().nullable(),
   extractedCustomerEmail: z.string().nullable(),
   order: ShopifyOrderSummarySchema.nullable(),
+  shopifyError: ShopifyErrorInfoSchema.nullable().optional().default(null),
   summary: z.string(),
   suggestedReply: z.string(),
   issue: TicketIssueDetailsSchema.nullable(),
@@ -368,7 +405,7 @@ export type AnalyzeStepId =
   | "sync_notion"
   | "complete";
 
-export type AnalyzeStepStatus = "running" | "done" | "error";
+export type AnalyzeStepStatus = "running" | "done" | "warning" | "error";
 
 export interface AnalyzeProgressEvent {
   type: "progress";

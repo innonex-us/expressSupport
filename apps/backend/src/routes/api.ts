@@ -5,6 +5,8 @@ import type { FastifyInstance } from "fastify";
 import {
   CreateEmailDraftSchema,
   ExecuteTicketActionSchema,
+  parseShopifyHttpError,
+  sanitizeErrorText,
   ZendeskTicketPayloadSchema,
 } from "@express-supports/shared";
 import { env } from "../config/env.js";
@@ -99,7 +101,9 @@ export function registerApiRoutes(
       );
       writeEvent({
         type: "error",
-        error: err instanceof Error ? err.message : String(err),
+        error: sanitizeErrorText(
+          err instanceof Error ? err.message : String(err),
+        ),
       });
     } finally {
       if (!reply.raw.writableEnded) {
@@ -190,10 +194,15 @@ export function registerApiRoutes(
       }),
     });
     if (!tokenRes.ok) {
+      const parsedErr = parseShopifyHttpError(
+        tokenRes.status,
+        await tokenRes.text(),
+        tokenRes.headers.get("x-request-id"),
+      );
       return reply
         .code(502)
         .type("text/plain")
-        .send(`Token exchange failed (${tokenRes.status}): ${await tokenRes.text()}`);
+        .send(`Token exchange failed (${parsedErr.status}): ${parsedErr.detail}`);
     }
     const json = (await tokenRes.json()) as { access_token?: string; scope?: string };
     if (!json.access_token) {

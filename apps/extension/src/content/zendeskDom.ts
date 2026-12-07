@@ -1,4 +1,9 @@
-import type { ZendeskMessage, ZendeskTicketPayload } from "@express-supports/shared";
+import type {
+  PreviousTicketContext,
+  SideConversationContext,
+  ZendeskMessage,
+  ZendeskTicketPayload,
+} from "@express-supports/shared";
 
 const INTERNAL_EMAIL_DOMAINS = new Set([
   "hawkeandco.com",
@@ -201,10 +206,16 @@ function extractMessages(root: HTMLElement): ZendeskMessage[] {
       cls.includes("agent") ||
       testId.includes("agent");
 
+    const isInternal =
+      node.getAttribute("data-is-public") === "false" ||
+      cls.includes("internal") ||
+      testId.includes("internal");
+
     messages.push({
       author,
       role: isAgent ? "agent" : "customer",
-      body: body.slice(0, 3000),
+      body: body.slice(0, 3500),
+      ...(isInternal ? { isInternal: true } : {}),
     });
   }
 
@@ -217,7 +228,7 @@ function extractMessages(root: HTMLElement): ZendeskMessage[] {
         body: sidebarSummary,
       });
     }
-    return messages.slice(-12);
+    return messages.slice(-40);
   }
 
   return [
@@ -227,9 +238,632 @@ function extractMessages(root: HTMLElement): ZendeskMessage[] {
       body: [sidebarSummary, (root.innerText || "").trim()]
         .filter(Boolean)
         .join("\n\n")
-        .slice(0, 5500),
+        .slice(0, 8000),
     },
   ];
+}
+
+function extractInteractionHistoryDom(root: HTMLElement): string[] {
+  const scopes = getSearchScopes(root);
+  const selectors = [
+    '[data-test-id*="interaction-history"] li',
+    '[data-test-id*="interaction-history"] [role="listitem"]',
+    '[data-test-id*="interaction"] [data-test-id*="event"]',
+    '[data-test-id*="customer-context"] [data-test-id*="ticket"]',
+    '[data-test-id*="past-ticket"]',
+    '[data-test-id*="user-tickets"] li',
+  ];
+  const notes: string[] = [];
+  const seen = new Set<string>();
+  for (const scope of scopes) {
+    for (const sel of selectors) {
+      for (const el of Array.from(scope.querySelectorAll<HTMLElement>(sel))) {
+        if (!isVisible(el)) continue;
+        const txt = (el.innerText || "").replace(/\s+/g, " ").trim();
+        if (!txt || txt.length < 4 || seen.has(txt)) continue;
+        seen.add(txt);
+        notes.push(txt.slice(0, 300));
+        if (notes.length >= 20) return notes;
+      }
+    }
+  }
+  return notes;
+}
+
+interface ZdUser {
+  id: number;
+  name?: string;
+  email?: string;
+  role?: string;
+}
+
+interface ZdAttachment {
+  content_url?: string;
+  mapped_content_url?: string;
+  content_type?: string;
+  file_name?: string;
+}
+
+interface ZdComment {
+  id: number;
+  author_id?: number;
+  public?: boolean;
+  plain_body?: string;
+  body?: string;
+  created_at?: string;
+  attachments?: ZdAttachment[];
+}
+
+interface ZdTicket {
+  id: number;
+  subject?: string;
+  raw_subject?: string;
+  description?: string;
+  status?: string;
+  tags?: string[];
+  requester_id?: number;
+  created_at?: string;
+  updated_at?: string;
+  followup_ids?: number[];
+  via?: {
+    channel?: string;
+    source?: {
+      rel?: string | null;
+      from?: {
+        ticket_id?: number;
+        id?: number;
+        address?: string;
+        name?: string;
+      };
+    };
+  };
+}
+
+interface ZdSideConvSummary {
+  id?: string;
+  subject?: string;
+  state?: string;
+  participants?: Array<{ name?: string; email?: string }>;
+}
+
+interface ZdSideConvEvent {
+  actor?: { name?: string; email?: string };
+  message?: { body?: string; preview_text?: string };
+  created_at?: string;
+}
+
+interface NetTapRecord {
+  kind:
+    | "ticket"
+    | "comments"
+    | "lotus_conversations"
+    | "audits"
+    | "side_conversations"
+    | "side_conversation_events"
+    | "user_tickets"
+    | "user_events"
+    | "graphql";
+  url: string;
+  ticketId?: string;
+  userId?: string;
+  sideConvId?: string;
+  capturedAt: number;
+  payload: Record<string, unknown>;
+}
+
+const NET_EVENT_DATA = "__EXPRESS_SUPPORTS_ZD_NET__";
+const NET_EVENT_SYNC_REQ = "__EXPRESS_SUPPORTS_ZD_NET_SYNC__";
+
+const netCache = {
+  ticketsById: new Map<string, { ticket: ZdTicket; capturedAt: number }>(),
+  commentsByTicketId: new Map<string, { comments: ZdComment[]; capturedAt: number }>(),
+  sideConvsByTicketId: new Map<string, ZdSideConvSummary[]>(),
+  sideConvEventsByKey: new Map<string, ZdSideConvEvent[]>(),
+  userTicketsByUserId: new Map<string, ZdTicket[]>(),
+  userEventsByUserId: new Map<string, string[]>(),
+  graphqlNotes: [] as string[],
+  usersById: new Map<number, ZdUser>(),
+};
+
+function cacheUsers(rawUsers: unknown) {
+  if (!Array.isArray(rawUsers)) return;
+  for (const u of rawUsers) {
+    if (u && typeof u === "object" && typeof (u as ZdUser).id === "number") {
+      netCache.usersById.set((u as ZdUser).id, u as ZdUser);
+    }
+  }
+}
+
+function extractCommentsFromLotusOrAudits(payload: Record<string, unknown>): ZdComment[] {
+  const out: ZdComment[] = [];
+
+  // /api/v2/tickets/:id/comments
+  if (Array.isArray(payload.comments)) {
+    return payload.comments as ZdComment[];
+  }
+
+  // /api/lotus/tickets/:id/conversations
+  if (Array.isArray(payload.conversations)) {
+    for (const item of payload.conversations as Array<Record<string, unknown>>) {
+      if (typeof item.body === "string" || typeof item.plain_body === "string") {
+        out.push({
+          id: Number(item.id ?? out.length + 1),
+          author_id: typeof item.author_id === "number" ? item.author_id : undefined,
+          public: typeof item.public === "boolean" ? item.public : true,
+          plain_body: typeof item.plain_body === "string" ? item.plain_body : undefined,
+          body: typeof item.body === "string" ? item.body : undefined,
+          created_at: typeof item.created_at === "string" ? item.created_at : undefined,
+          attachments: Array.isArray(item.attachments)
+            ? (item.attachments as ZdAttachment[])
+            : undefined,
+        });
+      }
+    }
+    return out;
+  }
+
+  // /api/v2/tickets/:id/audits
+  if (Array.isArray(payload.audits)) {
+    for (const audit of payload.audits as Array<Record<string, unknown>>) {
+      const createdAt = typeof audit.created_at === "string" ? audit.created_at : undefined;
+      const events = Array.isArray(audit.events) ? audit.events : [];
+      for (const ev of events as Array<Record<string, unknown>>) {
+        if (ev.type === "Comment" && (typeof ev.plain_body === "string" || typeof ev.body === "string")) {
+          out.push({
+            id: Number(ev.id ?? out.length + 1),
+            author_id: typeof ev.author_id === "number" ? ev.author_id : undefined,
+            public: typeof ev.public === "boolean" ? ev.public : true,
+            plain_body: typeof ev.plain_body === "string" ? ev.plain_body : undefined,
+            body: typeof ev.body === "string" ? ev.body : undefined,
+            created_at: createdAt,
+            attachments: Array.isArray(ev.attachments)
+              ? (ev.attachments as ZdAttachment[])
+              : undefined,
+          });
+        }
+      }
+    }
+  }
+
+  return out;
+}
+
+function ingestNetRecord(rec: NetTapRecord) {
+  const payload = rec.payload;
+  if (!payload || typeof payload !== "object") return;
+  cacheUsers(payload.users);
+
+  if (rec.kind === "ticket" && payload.ticket && typeof payload.ticket === "object") {
+    const t = payload.ticket as ZdTicket;
+    const tid = rec.ticketId || String(t.id);
+    if (tid) {
+      netCache.ticketsById.set(tid, { ticket: t, capturedAt: rec.capturedAt });
+    }
+    return;
+  }
+
+  if (
+    (rec.kind === "comments" ||
+      rec.kind === "lotus_conversations" ||
+      rec.kind === "audits") &&
+    rec.ticketId
+  ) {
+    const extracted = extractCommentsFromLotusOrAudits(payload);
+    if (extracted.length > 0) {
+      const existing = netCache.commentsByTicketId.get(rec.ticketId);
+      if (!existing || extracted.length >= existing.comments.length) {
+        netCache.commentsByTicketId.set(rec.ticketId, {
+          comments: extracted,
+          capturedAt: rec.capturedAt,
+        });
+      }
+    }
+    return;
+  }
+
+  if (rec.kind === "side_conversations" && rec.ticketId && Array.isArray(payload.side_conversations)) {
+    netCache.sideConvsByTicketId.set(
+      rec.ticketId,
+      payload.side_conversations as ZdSideConvSummary[],
+    );
+    return;
+  }
+
+  if (
+    rec.kind === "side_conversation_events" &&
+    rec.ticketId &&
+    rec.sideConvId &&
+    Array.isArray(payload.events)
+  ) {
+    netCache.sideConvEventsByKey.set(
+      `${rec.ticketId}:${rec.sideConvId}`,
+      payload.events as ZdSideConvEvent[],
+    );
+    return;
+  }
+
+  if (rec.kind === "user_tickets" && rec.userId && Array.isArray(payload.tickets)) {
+    netCache.userTicketsByUserId.set(rec.userId, payload.tickets as ZdTicket[]);
+    return;
+  }
+
+  if (rec.kind === "user_events" && rec.userId && Array.isArray(payload.events)) {
+    const notes = (payload.events as Array<Record<string, unknown>>)
+      .map((ev) => {
+        const desc = typeof ev.description === "string" ? ev.description : "";
+        const type = typeof ev.type === "string" ? ev.type : "";
+        const source = typeof ev.source === "string" ? ev.source : "";
+        const at = typeof ev.created_at === "string" ? ev.created_at : "";
+        return [at, source, type, desc].filter(Boolean).join(" — ").slice(0, 280);
+      })
+      .filter(Boolean)
+      .slice(0, 15);
+    if (notes.length > 0) {
+      netCache.userEventsByUserId.set(rec.userId, notes);
+    }
+    return;
+  }
+
+  if (rec.kind === "graphql") {
+    try {
+      const raw = JSON.stringify(payload);
+      // Capture ticket references or interaction summaries exposed via Zendesk GraphQL
+      const ticketRefs = raw.match(/"id"\s*:\s*"?(\d{3,10})"?[^}]{0,220}"subject"\s*:\s*"([^"]{2,140})"/g);
+      if (ticketRefs) {
+        for (const m of ticketRefs.slice(0, 10)) {
+          const clean = m.replace(/["{}]/g, " ").replace(/\s+/g, " ").trim().slice(0, 260);
+          if (clean && !netCache.graphqlNotes.includes(clean)) {
+            netCache.graphqlNotes.push(clean);
+            if (netCache.graphqlNotes.length > 15) netCache.graphqlNotes.shift();
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function initNetworkTapBridge() {
+  if (typeof window === "undefined") return;
+  window.addEventListener(NET_EVENT_DATA, (ev: Event) => {
+    const detail = (ev as CustomEvent<string>).detail;
+    if (typeof detail !== "string") return;
+    try {
+      const parsed = JSON.parse(detail) as NetTapRecord;
+      ingestNetRecord(parsed);
+    } catch {
+      // ignore
+    }
+  });
+  // Ask MAIN-world tap to replay any Network tab responses captured before document_idle
+  window.dispatchEvent(new CustomEvent(NET_EVENT_SYNC_REQ));
+}
+
+initNetworkTapBridge();
+
+async function fetchZendeskJson<T>(path: string, timeoutMs = 4500): Promise<T | null> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(path, {
+      credentials: "include",
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+function mapZdCommentsToMessages(
+  comments: ZdComment[],
+  usersById: Map<number, ZdUser>,
+  maxComments: number,
+  maxBodyChars: number,
+): { messages: ZendeskMessage[]; imageUrls: string[] } {
+  const sliced = comments.length > maxComments ? comments.slice(-maxComments) : comments;
+  const messages: ZendeskMessage[] = [];
+  const imageUrls: string[] = [];
+
+  for (const c of sliced) {
+    const rawBody = (c.plain_body || c.body || "").trim();
+    const user = c.author_id !== undefined ? usersById.get(c.author_id) : undefined;
+    const author = user?.name || user?.email || (c.public === false ? "Agent (Internal)" : "Unknown");
+    const role: ZendeskMessage["role"] =
+      user?.role === "end-user"
+        ? "customer"
+        : user?.role === "agent" || user?.role === "admin" || c.public === false
+          ? "agent"
+          : "unknown";
+
+    if (rawBody) {
+      messages.push({
+        author,
+        role,
+        body: rawBody.slice(0, maxBodyChars),
+        ...(c.created_at ? { timestamp: c.created_at } : {}),
+        ...(c.public === false ? { isInternal: true } : {}),
+      });
+    }
+
+    for (const att of c.attachments ?? []) {
+      const url = att.mapped_content_url || att.content_url || "";
+      const isImg =
+        Boolean(att.content_type && /^image\//i.test(att.content_type)) ||
+        /\.(png|jpe?g|webp|gif|bmp)(\?|$)/i.test(att.file_name || url);
+      if (url && isImg && !isIgnoredImageUrl(url) && !imageUrls.includes(url)) {
+        imageUrls.push(url);
+      }
+    }
+  }
+
+  return { messages, imageUrls };
+}
+
+async function fetchFullTicketAndHistoryFromZendeskApi(
+  ticketId: string,
+  fallbackEmail?: string,
+): Promise<{
+  subject?: string;
+  customerEmail?: string;
+  customerName?: string;
+  ticketStatus?: string;
+  ticketTags: string[];
+  messages: ZendeskMessage[];
+  previousTickets: PreviousTicketContext[];
+  sideConversations: SideConversationContext[];
+  networkNotes: string[];
+  apiImageUrls: string[];
+  usedNetworkTap: boolean;
+} | null> {
+  if (!/\.zendesk\.com$/i.test(window.location.hostname)) {
+    return null;
+  }
+
+  // Trigger a quick replay sync from MAIN-world network tap in case Zendesk just loaded new data
+  window.dispatchEvent(new CustomEvent(NET_EVENT_SYNC_REQ));
+
+  const cachedTicket = netCache.ticketsById.get(ticketId);
+  const cachedComments = netCache.commentsByTicketId.get(ticketId);
+  const cachedSideConvs = netCache.sideConvsByTicketId.get(ticketId);
+  const usedNetworkTap = Boolean(cachedTicket || cachedComments);
+
+  const [ticketRes, commentsRes, sideConvRes] = await Promise.all([
+    cachedTicket
+      ? Promise.resolve({ ticket: cachedTicket.ticket, users: [] as ZdUser[] })
+      : fetchZendeskJson<{ ticket?: ZdTicket; users?: ZdUser[] }>(
+          `/api/v2/tickets/${encodeURIComponent(ticketId)}?remove_duplicate_fields=true&include=users,custom_statuses`,
+        ),
+    cachedComments
+      ? Promise.resolve({ comments: cachedComments.comments, users: [] as ZdUser[] })
+      : fetchZendeskJson<{ comments?: ZdComment[]; users?: ZdUser[] }>(
+          `/api/v2/tickets/${encodeURIComponent(ticketId)}/comments.json?include=users&sort_order=asc&per_page=100`,
+        ),
+    cachedSideConvs
+      ? Promise.resolve({ side_conversations: cachedSideConvs })
+      : fetchZendeskJson<{
+          side_conversations?: ZdSideConvSummary[];
+        }>(`/api/v2/tickets/${encodeURIComponent(ticketId)}/side_conversations.json`, 2500),
+  ]);
+
+  const ticket = ticketRes?.ticket;
+  const usersById = new Map<number, ZdUser>(netCache.usersById);
+  for (const u of [...(ticketRes?.users ?? []), ...(commentsRes?.users ?? [])]) {
+    if (typeof u.id === "number") usersById.set(u.id, u);
+  }
+
+  const requester =
+    ticket?.requester_id !== undefined ? usersById.get(ticket.requester_id) : undefined;
+  const viaFrom = ticket?.via?.source?.from;
+  const candidateEmails = [requester?.email, viaFrom?.address, fallbackEmail].filter(
+    (e): e is string => Boolean(e),
+  );
+  const customerEmail =
+    candidateEmails.find(isLikelyCustomerEmail) || candidateEmails[0];
+  const customerName = requester?.name || viaFrom?.name || undefined;
+
+  const { messages, imageUrls: apiImageUrls } = mapZdCommentsToMessages(
+    commentsRes?.comments ?? [],
+    usersById,
+    40,
+    3500,
+  );
+
+  // Guaranteed fallback: if ticket.description exists (e.g. from Network tab ticket payload) and no comments were loaded
+  if (messages.length === 0 && ticket?.description?.trim()) {
+    messages.push({
+      author: customerName || customerEmail || "Customer",
+      role: "customer",
+      body: ticket.description.trim().slice(0, 3500),
+      ...(ticket.created_at ? { timestamp: ticket.created_at } : {}),
+    });
+  }
+
+  // Side conversations (use network tap cache first, then fetch)
+  const sideConversations: SideConversationContext[] = [];
+  const rawSideConvs = (sideConvRes?.side_conversations ?? []).slice(0, 4);
+  if (rawSideConvs.length > 0) {
+    const scResults = await Promise.all(
+      rawSideConvs.map(async (sc) => {
+        if (!sc.id) return null;
+        const cachedEvents = netCache.sideConvEventsByKey.get(`${ticketId}:${sc.id}`);
+        const eventsRes = cachedEvents
+          ? { events: cachedEvents }
+          : await fetchZendeskJson<{ events?: ZdSideConvEvent[] }>(
+              `/api/v2/tickets/${encodeURIComponent(ticketId)}/side_conversations/${encodeURIComponent(sc.id)}/events.json`,
+              2500,
+            );
+        const scMessages: ZendeskMessage[] = (eventsRes?.events ?? [])
+          .map((ev) => {
+            const body = (ev.message?.body || ev.message?.preview_text || "").trim();
+            if (!body) return null;
+            return {
+              author: ev.actor?.name || ev.actor?.email || "Team",
+              role: "agent" as const,
+              body: body.slice(0, 1500),
+              ...(ev.created_at ? { timestamp: ev.created_at } : {}),
+              isInternal: true,
+            };
+          })
+          .filter((m): m is NonNullable<typeof m> => m !== null)
+          .slice(-8);
+
+        return {
+          id: sc.id,
+          subject: sc.subject || "Side Conversation",
+          state: sc.state,
+          participants: (sc.participants ?? [])
+            .map((p) => p.email || p.name || "")
+            .filter(Boolean),
+          messages: scMessages,
+        } satisfies SideConversationContext;
+      }),
+    );
+    for (const item of scResults) {
+      if (item) sideConversations.push(item);
+    }
+  }
+
+  // Resolve requester_id for previous tickets lookup
+  let requesterId = ticket?.requester_id;
+  if (!requesterId && customerEmail) {
+    for (const u of usersById.values()) {
+      if (u.email?.toLowerCase() === customerEmail.toLowerCase()) {
+        requesterId = u.id;
+        break;
+      }
+    }
+  }
+  if (!requesterId && customerEmail) {
+    const userSearch = await fetchZendeskJson<{ users?: ZdUser[] }>(
+      `/api/v2/users/search.json?query=${encodeURIComponent(customerEmail)}`,
+      3000,
+    );
+    requesterId = userSearch?.users?.find(
+      (u) => u.email?.toLowerCase() === customerEmail.toLowerCase(),
+    )?.id;
+  }
+
+  const followupSourceId =
+    ticket?.via?.source?.from?.ticket_id ||
+    (ticket?.via?.source?.rel === "follow_up" ? ticket?.via?.source?.from?.id : undefined);
+
+  const priorCandidates: Array<{ ticket: ZdTicket; isFollowupSource: boolean }> = [];
+  const seenPriorIds = new Set<string>([String(ticketId)]);
+
+  if (followupSourceId && !seenPriorIds.has(String(followupSourceId))) {
+    const cachedParent = netCache.ticketsById.get(String(followupSourceId));
+    const parentRes = cachedParent
+      ? { ticket: cachedParent.ticket }
+      : await fetchZendeskJson<{ ticket?: ZdTicket }>(
+          `/api/v2/tickets/${encodeURIComponent(String(followupSourceId))}.json`,
+          3000,
+        );
+    if (parentRes?.ticket) {
+      seenPriorIds.add(String(parentRes.ticket.id));
+      priorCandidates.push({ ticket: parentRes.ticket, isFollowupSource: true });
+    }
+  }
+
+  if (requesterId) {
+    const cachedUserTickets = netCache.userTicketsByUserId.get(String(requesterId));
+    const requestedRes = cachedUserTickets
+      ? { tickets: cachedUserTickets }
+      : await fetchZendeskJson<{ tickets?: ZdTicket[] }>(
+          `/api/v2/users/${requesterId}/tickets/requested.json?sort_by=updated_at&sort_order=desc&per_page=10`,
+          3500,
+        );
+    for (const prev of requestedRes?.tickets ?? []) {
+      const pid = String(prev.id);
+      if (seenPriorIds.has(pid)) continue;
+      seenPriorIds.add(pid);
+      priorCandidates.push({
+        ticket: prev,
+        isFollowupSource: followupSourceId !== undefined && String(followupSourceId) === pid,
+      });
+      if (priorCandidates.length >= 5) break;
+    }
+  }
+
+  const previousTickets: PreviousTicketContext[] = [];
+  if (priorCandidates.length > 0) {
+    const hydrated = await Promise.all(
+      priorCandidates.slice(0, 5).map(async ({ ticket: prev, isFollowupSource }) => {
+        const cachedPrevComments = netCache.commentsByTicketId.get(String(prev.id));
+        const prevCommentsRes = cachedPrevComments
+          ? { comments: cachedPrevComments.comments, users: [] as ZdUser[] }
+          : await fetchZendeskJson<{
+              comments?: ZdComment[];
+              users?: ZdUser[];
+            }>(
+              `/api/v2/tickets/${prev.id}/comments.json?include=users&sort_order=asc&per_page=25`,
+              3500,
+            );
+        const prevUsers = new Map<number, ZdUser>(usersById);
+        for (const u of prevCommentsRes?.users ?? []) {
+          if (typeof u.id === "number") prevUsers.set(u.id, u);
+        }
+        const mapped = mapZdCommentsToMessages(
+          prevCommentsRes?.comments ?? [],
+          prevUsers,
+          12,
+          1500,
+        );
+        const prevMessages =
+          mapped.messages.length > 0
+            ? mapped.messages
+            : prev.description?.trim()
+              ? [
+                  {
+                    author: customerName || customerEmail || "Customer",
+                    role: "customer" as const,
+                    body: prev.description.trim().slice(0, 1500),
+                    ...(prev.created_at ? { timestamp: prev.created_at } : {}),
+                  },
+                ]
+              : [];
+        return {
+          ticketId: String(prev.id),
+          subject: prev.subject || prev.raw_subject || `Ticket #${prev.id}`,
+          status: prev.status,
+          createdAt: prev.created_at,
+          updatedAt: prev.updated_at,
+          tags: prev.tags ?? [],
+          isFollowupSource,
+          messages: prevMessages,
+        } satisfies PreviousTicketContext;
+      }),
+    );
+    previousTickets.push(...hydrated);
+  }
+
+  const networkNotes = [
+    ...(requesterId ? netCache.userEventsByUserId.get(String(requesterId)) ?? [] : []),
+    ...netCache.graphqlNotes,
+  ].slice(0, 15);
+
+  if (!ticket && messages.length === 0 && previousTickets.length === 0) {
+    return null;
+  }
+
+  return {
+    subject: ticket?.subject || ticket?.raw_subject || undefined,
+    customerEmail,
+    customerName,
+    ticketStatus: ticket?.status,
+    ticketTags: ticket?.tags ?? [],
+    messages,
+    previousTickets,
+    sideConversations,
+    networkNotes,
+    apiImageUrls,
+    usedNetworkTap,
+  };
 }
 
 function isAttachmentThumbnailEl(el: Element): boolean {
@@ -491,7 +1125,8 @@ export function extractZendeskTicketSync(): ZendeskTicketPayload | null {
 
   const customerEmail = findCustomerEmail(root);
   const messages = extractMessages(root);
-  const combined = `${subject} ${messages.map((m) => m.body).join(" ")}`;
+  const interactionHistoryNotes = extractInteractionHistoryDom(root);
+  const combined = `${subject} ${messages.map((m) => m.body).join(" ")} ${interactionHistoryNotes.join(" ")}`;
   const orderMatch = combined.match(/#([0-9]{4,8})\b/);
 
   return {
@@ -500,7 +1135,11 @@ export function extractZendeskTicketSync(): ZendeskTicketPayload | null {
     customerEmail,
     customerName: customerName || undefined,
     orderNumberHint: orderMatch ? `#${orderMatch[1]}` : undefined,
+    ticketTags: [],
     messages,
+    previousTickets: [],
+    sideConversations: [],
+    interactionHistoryNotes,
     images: [],
     ticketUrl: window.location.href,
   };
@@ -510,10 +1149,79 @@ export async function extractZendeskTicket(): Promise<ZendeskTicketPayload | nul
   const base = extractZendeskTicketSync();
   if (!base) return null;
   const root = getActiveWorkspaceRoot(base.ticketId);
-  const images = await extractTicketImages(root);
+
+  const [domImages, apiData] = await Promise.all([
+    extractTicketImages(root),
+    fetchFullTicketAndHistoryFromZendeskApi(base.ticketId, base.customerEmail),
+  ]);
+
+  const images = [...domImages];
+  if (apiData?.apiImageUrls?.length) {
+    for (const url of apiData.apiImageUrls) {
+      if (images.length >= 6) break;
+      const dataUrl = await imageSrcToDataUrl(url);
+      if (dataUrl && !images.includes(dataUrl)) {
+        images.push(dataUrl);
+      }
+    }
+  }
+
+  const sidebarSummary = extractSidebarFields(root);
+  let mergedMessages = base.messages;
+  if (apiData && apiData.messages.length > 0) {
+    mergedMessages = sidebarSummary
+      ? [
+          {
+            author: "Zendesk Ticket Fields",
+            role: "unknown" as const,
+            body: sidebarSummary,
+          },
+          ...apiData.messages,
+        ]
+      : apiData.messages;
+  }
+
+  const previousTickets = apiData?.previousTickets ?? [];
+  const sideConversations = apiData?.sideConversations ?? [];
+  const interactionHistoryNotes = Array.from(
+    new Set([
+      ...(apiData?.networkNotes ?? []),
+      ...(base.interactionHistoryNotes ?? []),
+    ]),
+  ).slice(0, 20);
+  const subject = apiData?.subject || base.subject;
+  const customerEmail = apiData?.customerEmail || base.customerEmail;
+  const customerName = apiData?.customerName || base.customerName;
+
+  // Re-check order number hint across current ticket + previous tickets + side conversations
+  let orderNumberHint = base.orderNumberHint;
+  if (!orderNumberHint) {
+    const allContextText = [
+      subject,
+      ...mergedMessages.map((m) => m.body),
+      ...previousTickets.flatMap((pt) => [pt.subject, ...(pt.messages ?? []).map((m) => m.body)]),
+      ...sideConversations.flatMap((sc) => [sc.subject, ...(sc.messages ?? []).map((m) => m.body)]),
+      ...interactionHistoryNotes,
+    ].join(" ");
+    const m =
+      allContextText.match(/order\s*#?\s*([0-9]{4,8})\b/i) ||
+      allContextText.match(/#([0-9]{4,8})\b/);
+    if (m) orderNumberHint = `#${m[1]}`;
+  }
+
   return {
     ...base,
-    images,
+    subject,
+    customerEmail,
+    customerName,
+    orderNumberHint,
+    ticketStatus: apiData?.ticketStatus,
+    ticketTags: apiData?.ticketTags ?? [],
+    messages: mergedMessages,
+    previousTickets,
+    sideConversations,
+    interactionHistoryNotes,
+    images: images.slice(0, 6),
   };
 }
 

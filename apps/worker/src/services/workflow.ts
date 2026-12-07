@@ -1,11 +1,15 @@
 import {
   dataUrlsToEmailAttachments,
+  isShopifyError,
+  sanitizeErrorText,
   type AnalyzeProgressEvent,
   type CreateEmailDraftInput,
   type DailyMetrics,
   type DraftEmail,
   type ExecuteTicketAction,
   type ExecuteTicketActionResponse,
+  type ShopifyErrorInfo,
+  type ShopifyOrderSummary,
   type TicketAnalysisResult,
   type ZendeskTicketPayload,
 } from "@express-supports/shared";
@@ -79,21 +83,66 @@ export class WorkerSupportWorkflow {
         ? `Querying Shopify (${this.cfg.shopifyShopDomain})...`
         : "Shopify not configured, skipping order lookup",
     });
-    const order = await this.shopify.findOrder(
-      hints.orderNumber,
-      hints.customerEmail,
-    );
-    emit({
-      step: "query_shopify",
-      status: "done",
-      detail: order
-        ? `Matched ${order.name} (${order.fulfillmentStatus || "UNFULFILLED"})`
-        : "No matching Shopify order found",
-      elapsedMs: Date.now() - tShopify,
-    });
+    let order: ShopifyOrderSummary | null = null;
+    let shopifyError: ShopifyErrorInfo | null = null;
+    try {
+      order = await this.shopify.findOrder(
+        hints.orderNumber,
+        hints.customerEmail,
+      );
+      emit({
+        step: "query_shopify",
+        status: "done",
+        detail: order
+          ? `Matched ${order.name} (${order.fulfillmentStatus || "UNFULFILLED"})`
+          : "No matching Shopify order found",
+        elapsedMs: Date.now() - tShopify,
+      });
+    } catch (err) {
+      shopifyError = isShopifyError(err)
+        ? err.toInfo()
+        : {
+            code: "SHOPIFY_API_ERROR",
+            message: sanitizeErrorText(
+              err instanceof Error ? err.message : String(err),
+              "Shopify order lookup failed.",
+            ),
+            reauthRequired: false,
+            status: null,
+            requestId: null,
+          };
+      console.error(
+        JSON.stringify({
+          event: "shopify_lookup_failed",
+          ticketId: payload.ticketId,
+          code: shopifyError.code,
+          status: shopifyError.status,
+          reauthRequired: shopifyError.reauthRequired,
+          requestId: shopifyError.requestId,
+          error: shopifyError.message,
+        }),
+      );
+      emit({
+        step: "query_shopify",
+        status: "warning",
+        detail: shopifyError.reauthRequired
+          ? "Shopify session expired — continuing without order data"
+          : "Shopify lookup failed — continuing without order data",
+        elapsedMs: Date.now() - tShopify,
+      });
+    }
+
+    const internalHistory = await this.store
+      .getCustomerHistory({
+        customerEmail: order?.email ?? hints.customerEmail,
+        orderNumber: order?.name ?? hints.orderNumber,
+        currentTicketId: payload.ticketId,
+      })
+      .catch(() => []);
 
     const tAi = Date.now();
     const imageCount = payload.images?.length ?? 0;
+    const priorCount = (payload.previousTickets?.length ?? 0) + internalHistory.filter((h) => h.ticketId !== payload.ticketId).length;
     const activeModel =
       imageCount > 0 ? this.cfg.nvidiaVisionModel : this.cfg.nvidiaModel;
     emit({
@@ -101,10 +150,15 @@ export class WorkerSupportWorkflow {
       status: "running",
       detail:
         imageCount > 0
-          ? `Running Vision AI (${activeModel}) on text + ${imageCount} image(s)...`
-          : `Running AI triage (${activeModel})...`,
+          ? `Running Vision AI (${activeModel}) on text + ${imageCount} image(s)${priorCount > 0 ? ` + ${priorCount} prior history item(s)` : ""}...`
+          : `Running AI triage (${activeModel})${priorCount > 0 ? ` with ${priorCount} prior history item(s)` : ""}...`,
     });
-    const triage = await this.ai.triageTicket(payload, order);
+    const triage = await this.ai.triageTicket(
+      payload,
+      order,
+      internalHistory,
+      shopifyError?.message ?? null,
+    );
     emit({
       step: "ai_triage",
       status: "done",
@@ -141,7 +195,11 @@ export class WorkerSupportWorkflow {
       payload.subject,
       triage.summary,
       triage.issue?.reason ?? "",
-      ...payload.messages.slice(-4).map((m) => m.body),
+      ...payload.messages.slice(-8).map((m) => m.body),
+      ...(payload.previousTickets ?? []).flatMap((pt) => [
+        pt.subject,
+        ...(pt.messages ?? []).slice(-3).map((m) => m.body),
+      ]),
     ].join(" ");
 
     let resolvedDraftEmail: DraftEmail | null = null;
@@ -331,6 +389,7 @@ export class WorkerSupportWorkflow {
       extractedOrderNumber: resolvedOrderNumber,
       extractedCustomerEmail: resolvedEmail,
       order,
+      shopifyError,
       summary: triage.summary,
       suggestedReply: triage.suggestedReply,
       issue: triage.issue,

@@ -14,6 +14,7 @@ import {
 import { env } from "../config/env.js";
 import { buildStorePolicyPrompt } from "../config/supportPolicy.js";
 import { buildWarehouseDirectoryPrompt } from "../config/warehouseContacts.js";
+import type { CustomerHistoryEntry } from "../db/postgres.js";
 
 const ExtractionOutputSchema = z.object({
   orderNumber: z.string().nullable(),
@@ -328,9 +329,23 @@ export class NvidiaAiService {
   async extractLookupHints(
     ticket: ZendeskTicketPayload,
   ): Promise<{ orderNumber: string | null; customerEmail: string | null }> {
+    const previousText = (ticket.previousTickets ?? []).flatMap((pt) => [
+      pt.subject,
+      ...(pt.messages ?? []).map((m) => m.body),
+    ]);
+    const sideText = (ticket.sideConversations ?? []).flatMap((sc) => [
+      sc.subject,
+      ...(sc.messages ?? []).map((m) => m.body),
+    ]);
     const combined = ticket.messages
       .map((m) => m.body)
-      .concat(ticket.subject, ticket.orderNumberHint ?? "")
+      .concat(
+        ticket.subject,
+        ticket.orderNumberHint ?? "",
+        ...previousText,
+        ...sideText,
+        ...(ticket.interactionHistoryNotes ?? []),
+      )
       .join(" ");
 
     const regexOrder =
@@ -347,12 +362,13 @@ export class NvidiaAiService {
 
     try {
       const result = await this.chatJson(
-        "Extract the Shopify order number (digits only or with #, e.g. #1042) and the customer's email address from the support ticket. Return JSON: {\"orderNumber\": string|null, \"customerEmail\": string|null}.",
+        "Extract the Shopify order number (digits only or with #, e.g. #1042) and the customer's email address from the support ticket and any previous ticket history. Return JSON: {\"orderNumber\": string|null, \"customerEmail\": string|null}.",
         JSON.stringify({
           subject: ticket.subject,
           customerEmailHint: ticket.customerEmail ?? null,
           orderNumberHint: ticket.orderNumberHint ?? null,
-          messages: ticket.messages.slice(-6),
+          messages: ticket.messages.slice(-12),
+          previousTickets: (ticket.previousTickets ?? []).slice(0, 3),
         }),
         ExtractionOutputSchema,
       );
@@ -368,6 +384,8 @@ export class NvidiaAiService {
   async triageTicket(
     ticket: ZendeskTicketPayload,
     order: ShopifyOrderSummary | null,
+    internalHistory: CustomerHistoryEntry[] = [],
+    shopifyLookupError: string | null = null,
   ): Promise<z.output<typeof TicketTriageOutputSchema>> {
     const systemPrompt = `You are an e-commerce support automation specialist for ${env.BRAND_NAME}.
 Analyze the customer's Zendesk ticket alongside the live Shopify order record (if found).
@@ -384,8 +402,13 @@ Decision rules:
      - category: MUST be one of these exact strings ONLY: "Packaging", "Delivery", "Missing Item", "Damaged", "Wrong Item", "Other" (use "Delivery" for stuck shipments, unfulfilled orders, carrier delays, or lost packages — NEVER invent snake_case values like "stuck_shipment")
      - reason: concise factual explanation including what went wrong and relevant line items/tracking
      - priority: "High" (damaged, wrong/missing item, lost/stuck delivery, urgent/angry customer), "Medium" (packaging complaint or minor delay), or "Low"
-3. "needs_review": Use when the order cannot be located, the request is ambiguous, or involves complex refunds/chargebacks/fraud requiring human judgment. Still provide a helpful draft reply asking for clarification if needed.
+3. "needs_review": Use when the order cannot be located, Shopify order lookup is unavailable ("shopifyLookupError" is non-null), the request is ambiguous, or involves complex refunds/chargebacks/fraud requiring human judgment. Still provide a helpful draft reply asking for clarification if needed. If "shopifyLookupError" is present, NEVER tell the customer their order could not be found in our system — draft a helpful reply without fabricating order details and note in "summary" that Shopify lookup was temporarily unavailable.
 4. IMAGES: If images are attached from the customer/ticket, inspect every image carefully (check for damage, defects, wrong item/color/size, packaging condition, shipping labels, or jacket & inside tag/label verification photos) and explicitly reflect what you see in "summary", "issue.reason", and "suggestedReply".
+4b. PREVIOUS HISTORY & CONTINUITY (MANDATORY — DO NOT MISS ANY CONTEXT):
+   - Carefully read the ENTIRE current ticket thread from the earliest message to the latest (including internal notes marked "isInternal": true), ALL "previousTickets" (especially any ticket marked "isFollowupSource": true), ALL "sideConversations", "interactionHistoryNotes", and "internalSupportHistory".
+   - Carry forward all prior context: what the customer already sent or asked, what our team previously promised or confirmed, prior refunds/replacements, and whether the warehouse was already contacted.
+   - NEVER re-ask for information, order numbers, or photos the customer already provided earlier in this ticket or in a previous ticket.
+   - Keep internal notes ("isInternal": true), "sideConversations", and "internalSupportHistory" private — use them for accuracy and continuity, never expose raw internal notes or warehouse email threads to the customer.
 5. HUMANIZED ENGLISH, ACCURACY & FORMATTING (MANDATORY):
    - Write like a real, helpful support teammate — natural, warm, clear, and direct.
    - NEVER use robotic AI phrases ("Rest assured", "I understand your frustration", "I apologize for any inconvenience caused", "Please note that", "Thank you for your patience and understanding", "Kindly be advised", "Feel free to reach out").
@@ -448,12 +471,19 @@ Return ONLY JSON matching:
         ticket: {
           ticketId: ticket.ticketId,
           subject: ticket.subject,
+          status: ticket.ticketStatus ?? null,
+          tags: ticket.ticketTags ?? [],
           customerName: ticket.customerName,
           customerEmail: ticket.customerEmail,
           imageCount: ticket.images?.length ?? 0,
           messages: ticket.messages,
+          previousTickets: ticket.previousTickets ?? [],
+          sideConversations: ticket.sideConversations ?? [],
+          interactionHistoryNotes: ticket.interactionHistoryNotes ?? [],
         },
+        internalSupportHistory: internalHistory,
         shopifyOrder: order,
+        ...(shopifyLookupError ? { shopifyLookupError } : {}),
       }),
       TicketTriageOutputSchema,
       ticket.images ?? [],

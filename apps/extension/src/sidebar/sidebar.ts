@@ -1,5 +1,6 @@
 import {
   dataUrlsToEmailAttachments,
+  sanitizeErrorText,
   type AnalyzeStepId,
   type AnalyzeStreamEvent,
   type DailyMetrics,
@@ -13,9 +14,16 @@ import { ICONS } from "./icons.js";
 interface LiveStep {
   id: AnalyzeStepId;
   label: string;
-  status: "pending" | "running" | "done" | "error";
+  status: "pending" | "running" | "done" | "warning" | "error";
   detail: string;
   elapsedMs?: number;
+}
+
+interface BannerState {
+  kind: "info" | "success" | "warning" | "error";
+  text: string;
+  actionLabel?: string;
+  actionUrl?: string;
 }
 
 interface TabSessionState {
@@ -27,7 +35,7 @@ interface TabSessionState {
   liveSteps: LiveStep[];
   liveProgressCollapsed: boolean;
   deliveryCollapsed?: boolean;
-  banner: { kind: "info" | "success" | "error"; text: string } | null;
+  banner: BannerState | null;
 }
 
 const SESSION_STORAGE_KEY = "es_tab_states_v1";
@@ -124,7 +132,18 @@ class SidebarController {
   private deliveryCollapsed = true;
   private draftEmailCollapsed = false;
   private openStockIndexes = new Set<number>();
-  private banner: { kind: "info" | "success" | "error"; text: string } | null = null;
+  private banner: BannerState | null = null;
+
+  private getShopifyInstallUrl(): string {
+    const base = (this.backendUrl || DEFAULT_BACKEND_URL).replace(/\/+$/, "");
+    return `${base}/api/shopify/install`;
+  }
+
+  private isShopifyAuthErrorText(text: string): boolean {
+    return /shopify.*(oauth|invalid_grant|refresh_token|unauthorized|session expired|authentication failed|401)/i.test(
+      text,
+    );
+  }
   private tabStates = new Map<number, TabSessionState>();
   private backendUrl = DEFAULT_BACKEND_URL;
   private apiSecret = "";
@@ -381,9 +400,17 @@ class SidebarController {
       this.activeTicketId = data.ticketId;
       this.activeTicket = data.ticket;
       const imgCount = data.ticket.images?.length ?? 0;
+      const priorCount = data.ticket.previousTickets?.length ?? 0;
+      const sideCount = data.ticket.sideConversations?.length ?? 0;
+      const historyParts = [
+        `${data.ticket.messages.length} msg(s)`,
+        ...(priorCount > 0 ? [`${priorCount} prior ticket(s)`] : []),
+        ...(sideCount > 0 ? [`${sideCount} side thread(s)`] : []),
+        `${imgCount} image(s)`,
+      ];
       this.setLiveStep("read_zendesk", {
         status: "done",
-        detail: `Ticket #${data.ticket.ticketId} • ${data.ticket.messages.length} msg(s) • ${imgCount} image(s) • ${data.ticket.customerEmail || "no email"}`,
+        detail: `Ticket #${data.ticket.ticketId} • ${historyParts.join(" • ")} • ${data.ticket.customerEmail || "no email"}`,
         elapsedMs: Date.now() - tRead,
       });
 
@@ -428,7 +455,26 @@ class SidebarController {
 
       this.analysis = result;
       this.liveProgressCollapsed = !this.expandLiveProgressDefault;
-      this.banner = { kind: "success", text: "Analysis complete. Review draft before inserting." };
+      if (result.shopifyError) {
+        const reauth = Boolean(
+          result.shopifyError.reauthRequired ||
+            this.isShopifyAuthErrorText(result.shopifyError.message),
+        );
+        this.banner = {
+          kind: "warning",
+          text: reauth
+            ? "Shopify session expired — analysis ran without order data. Click Reconnect Shopify to restore access."
+            : `Analysis completed without Shopify order data: ${sanitizeErrorText(result.shopifyError.message)}`,
+          ...(reauth
+            ? {
+                actionLabel: "Reconnect Shopify",
+                actionUrl: this.getShopifyInstallUrl(),
+              }
+            : {}),
+        };
+      } else {
+        this.banner = { kind: "success", text: "Analysis complete. Review draft before inserting." };
+      }
       await this.persistTabStates();
       await this.refreshHealthAndMetrics();
     } catch (err) {
@@ -437,9 +483,19 @@ class SidebarController {
           s.status = "error";
         }
       }
+      const cleanErr = sanitizeErrorText(err instanceof Error ? err.message : String(err));
+      const isShopifyAuth = this.isShopifyAuthErrorText(cleanErr);
       this.banner = {
         kind: "error",
-        text: err instanceof Error ? err.message : String(err),
+        text: isShopifyAuth
+          ? "Shopify OAuth session expired (invalid_grant). Click Reconnect Shopify to re-authorize."
+          : cleanErr,
+        ...(isShopifyAuth
+          ? {
+              actionLabel: "Reconnect Shopify",
+              actionUrl: this.getShopifyInstallUrl(),
+            }
+          : {}),
       };
     } finally {
       this.loading = false;
@@ -1153,14 +1209,28 @@ class SidebarController {
     const icon =
       this.banner.kind === "success"
         ? ICONS.checkCircle
-        : this.banner.kind === "error"
-          ? ICONS.xCircle
-          : ICONS.helpCircle;
+        : this.banner.kind === "warning"
+          ? ICONS.alertTriangle
+          : this.banner.kind === "error"
+            ? ICONS.xCircle
+            : ICONS.helpCircle;
     return `
       <div class="banner ${this.banner.kind}" role="status">
         <div class="banner-main">
           <span class="banner-icon">${icon}</span>
-          <span class="banner-text">${escapeHtml(this.banner.text)}</span>
+          <div class="banner-content">
+            <span class="banner-text">${escapeHtml(this.banner.text)}</span>
+            ${
+              this.banner.actionUrl && this.banner.actionLabel
+                ? `<div class="banner-actions">
+                    <a class="banner-action-link" href="${escapeHtml(this.banner.actionUrl)}" target="_blank" rel="noopener noreferrer">
+                      <span>${escapeHtml(this.banner.actionLabel)}</span>
+                      ${ICONS.externalLink}
+                    </a>
+                  </div>`
+                : ""
+            }
+          </div>
         </div>
         <button type="button" class="banner-close" id="btn-dismiss-banner" aria-label="Dismiss notification" title="Dismiss">
           ${ICONS.close}
@@ -1178,9 +1248,11 @@ class SidebarController {
             ? ICONS.loader
             : s.status === "done"
               ? ICONS.checkCircle
-              : s.status === "error"
-                ? ICONS.xCircle
-                : ICONS.circleDot;
+              : s.status === "warning"
+                ? ICONS.alertTriangle
+                : s.status === "error"
+                  ? ICONS.xCircle
+                  : ICONS.circleDot;
         return `
           <div class="step-row ${s.status}">
             <span class="step-node">${icon}</span>
@@ -1194,8 +1266,9 @@ class SidebarController {
       })
       .join("");
 
-    const doneCount = this.liveSteps.filter((s) => s.status === "done").length;
+    const doneCount = this.liveSteps.filter((s) => s.status === "done" || s.status === "warning").length;
     const hasError = this.liveSteps.some((s) => s.status === "error");
+    const hasWarning = this.liveSteps.some((s) => s.status === "warning");
     const isRunning = this.liveSteps.some((s) => s.status === "running");
     const totalCount = this.liveSteps.length;
     const allDone = totalCount > 0 && doneCount === totalCount;
@@ -1207,16 +1280,20 @@ class SidebarController {
       ? "Error"
       : isRunning
         ? "Analyzing"
-        : allDone
-          ? "Completed"
-          : "Progress";
+        : allDone && hasWarning
+          ? "Completed (Warning)"
+          : allDone
+            ? "Completed"
+            : "Progress";
     const dotCls = hasError
       ? "error"
       : isRunning
         ? "running"
-        : allDone
-          ? "done"
-          : "";
+        : hasWarning
+          ? "warning"
+          : allDone
+            ? "done"
+            : "";
 
     return `
       <section class="progress-card${isCollapsed ? " is-collapsed" : ""}">
@@ -1260,6 +1337,7 @@ class SidebarController {
     const ticketEmail =
       this.activeTicket?.customerEmail || this.analysis?.extractedCustomerEmail || "";
     const imageCount = this.activeTicket?.images?.length ?? 0;
+    const priorTicketCount = this.activeTicket?.previousTickets?.length ?? 0;
     const confidencePct =
       this.analysis !== null ? Math.round(this.analysis.confidence * 100) : null;
     const orderTotal = order
@@ -1295,11 +1373,16 @@ class SidebarController {
             : `<div class="ticket-empty">Open a Zendesk ticket to inspect Shopify orders, stock levels, and generate a tailored reply.</div>`
         }
         ${
-          ticketEmail || imageCount > 0
+          ticketEmail || imageCount > 0 || priorTicketCount > 0
             ? `<div class="meta-badges">
                 ${
                   ticketEmail
                     ? `<span class="meta-badge" title="${escapeHtml(ticketEmail)}">${ICONS.user}<span>${escapeHtml(ticketEmail)}</span></span>`
+                    : ""
+                }
+                ${
+                  priorTicketCount > 0
+                    ? `<span class="meta-badge meta-badge-accent" title="Previous Zendesk tickets included as AI context">${ICONS.fileText}<span>${priorTicketCount} prior ${priorTicketCount === 1 ? "ticket" : "tickets"}</span></span>`
                     : ""
                 }
                 ${
@@ -1526,7 +1609,35 @@ class SidebarController {
                 : ""
             }
           `
-              : `<div class="muted" style="font-size:12px;">No matching Shopify order found (Order: <span class="mono">${escapeHtml(this.analysis.extractedOrderNumber || "none")}</span>, Email: ${escapeHtml(this.analysis.extractedCustomerEmail || "none")})</div>`
+              : this.analysis.shopifyError
+                ? (() => {
+                    const shopSlug = this.health?.shopifyStore
+                      ? this.health.shopifyStore.replace(/\.myshopify\.com$/i, "")
+                      : "01462a";
+                    const title = this.analysis.shopifyError.reauthRequired
+                      ? "Shopify Session Expired"
+                      : "Shopify Lookup Unavailable";
+                    const detail = sanitizeErrorText(this.analysis.shopifyError.message);
+                    return `
+                      <div class="shopify-warning-box">
+                        <div class="shopify-warning-head">
+                          <span class="shopify-warning-icon">${ICONS.alertTriangle}</span>
+                          <span class="shopify-warning-title">${escapeHtml(title)}</span>
+                          ${this.analysis.shopifyError.code ? `<span class="status-tag warn mono">${escapeHtml(this.analysis.shopifyError.code.replace(/^SHOPIFY_/, ""))}</span>` : ""}
+                        </div>
+                        <div class="shopify-warning-detail">${escapeHtml(detail)}</div>
+                        <div class="link-chips">
+                          ${
+                            this.analysis.shopifyError.reauthRequired
+                              ? `<a class="link-chip link-chip-primary" href="${escapeHtml(this.getShopifyInstallUrl())}" target="_blank" rel="noopener noreferrer">${ICONS.refresh}<span>Reconnect Shopify</span>${ICONS.externalLink}</a>`
+                              : ""
+                          }
+                          <a class="link-chip" href="https://admin.shopify.com/store/${escapeHtml(shopSlug)}/orders" target="_blank">${ICONS.package}<span>Check in Shopify Admin</span>${ICONS.externalLink}</a>
+                        </div>
+                      </div>
+                    `;
+                  })()
+                : `<div class="muted" style="font-size:12px;">No matching Shopify order found (Order: <span class="mono">${escapeHtml(this.analysis.extractedOrderNumber || "none")}</span>, Email: ${escapeHtml(this.analysis.extractedCustomerEmail || "none")})</div>`
           }
         </section>
 
@@ -1762,6 +1873,7 @@ class SidebarController {
           <a class="link-chip" href="${FOLLOWUP_SHEET_URL}" target="_blank">${ICONS.sheet}<span>Retrurn - Followup</span>${ICONS.externalLink}</a>
           <a class="link-chip" href="https://mail.google.com/mail/u/0/#drafts" target="_blank">${ICONS.mail}<span>Gmail Drafts</span>${ICONS.externalLink}</a>
           <a class="link-chip" href="https://admin.shopify.com/store/${escapeHtml(shopSlug)}" target="_blank">${ICONS.package}<span>Shopify Admin</span>${ICONS.externalLink}</a>
+          <a class="link-chip" href="${escapeHtml(this.getShopifyInstallUrl())}" target="_blank" rel="noopener noreferrer">${ICONS.refresh}<span>Reconnect Shopify</span>${ICONS.externalLink}</a>
           <button type="button" class="link-chip" id="btn-settings-axiom">${ICONS.terminal}<span>Axiom ERP</span></button>
         </div>
         <div class="action-divider"></div>

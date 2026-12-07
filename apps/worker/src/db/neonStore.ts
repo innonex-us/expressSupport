@@ -27,6 +27,18 @@ export interface StoredShopifySession {
   expiresAt?: string;
 }
 
+export interface CustomerHistoryEntry {
+  ticketId: string;
+  orderNumber: string | null;
+  customerEmail: string | null;
+  decision: string;
+  resolved: boolean;
+  warehouseKnocked: boolean;
+  issueCategory: string | null;
+  summary: string | null;
+  updatedAt: string;
+}
+
 export class NeonSupportStore {
   private readonly sql: NeonQueryFunction<false, false>;
   private schemaReady = false;
@@ -177,6 +189,13 @@ export class NeonSupportStore {
       ON CONFLICT(key) DO UPDATE SET
         value = EXCLUDED.value,
         updated_at = EXCLUDED.updated_at
+    `;
+  }
+
+  async clearShopifySession(): Promise<void> {
+    await this.ensureSchema();
+    await this.sql`
+      DELETE FROM kv_state WHERE key = 'shopify_oauth_session'
     `;
   }
 
@@ -590,5 +609,51 @@ export class NeonSupportStore {
         notion_report_page_id = EXCLUDED.notion_report_page_id,
         synced_at = EXCLUDED.synced_at
     `;
+  }
+
+  async getCustomerHistory(input: {
+    customerEmail: string | null;
+    orderNumber: string | null;
+    currentTicketId: string;
+  }): Promise<CustomerHistoryEntry[]> {
+    await this.ensureSchema();
+    const email = input.customerEmail?.trim().toLowerCase() || "";
+    const orderRaw = input.orderNumber?.trim() || "";
+    const orderClean = orderRaw.replace(/^#/, "");
+    if (!email && !orderClean) return [];
+
+    const rows = (await this.sql`
+      SELECT ticket_id, order_number, customer_email, decision,
+             resolved_flag, warehouse_knocked_flag, issue_category,
+             summary, updated_at
+      FROM processed_tickets
+      WHERE (${email !== ""} AND LOWER(COALESCE(customer_email, '')) = ${email})
+         OR (${orderClean !== ""} AND REPLACE(COALESCE(order_number, ''), '#', '') = ${orderClean})
+         OR ticket_id = ${input.currentTicketId}
+      ORDER BY updated_at DESC
+      LIMIT 8
+    `) as Array<{
+      ticket_id: string;
+      order_number: string | null;
+      customer_email: string | null;
+      decision: string;
+      resolved_flag: number;
+      warehouse_knocked_flag: number;
+      issue_category: string | null;
+      summary: string | null;
+      updated_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      ticketId: r.ticket_id,
+      orderNumber: r.order_number,
+      customerEmail: r.customer_email,
+      decision: r.decision,
+      resolved: Boolean(r.resolved_flag),
+      warehouseKnocked: Boolean(r.warehouse_knocked_flag),
+      issueCategory: r.issue_category,
+      summary: r.summary,
+      updatedAt: r.updated_at,
+    }));
   }
 }

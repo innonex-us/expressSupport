@@ -7,6 +7,18 @@ function getTodayDateString(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+export interface CustomerHistoryEntry {
+  ticketId: string;
+  orderNumber: string | null;
+  customerEmail: string | null;
+  decision: string;
+  resolved: boolean;
+  warehouseKnocked: boolean;
+  issueCategory: string | null;
+  summary: string | null;
+  updatedAt: string;
+}
+
 /**
  * Lakebase Postgres store backed by node-postgres (`pg`).
  * Uses pooled `DATABASE_URL` for runtime queries and direct `DATABASE_URL_UNPOOLED` for schema migrations.
@@ -597,5 +609,50 @@ export class PostgresSupportStore {
          updated_at = EXCLUDED.updated_at`,
       [key, value, new Date().toISOString()],
     );
+  }
+
+  async getCustomerHistory(input: {
+    customerEmail: string | null;
+    orderNumber: string | null;
+    currentTicketId: string;
+  }): Promise<CustomerHistoryEntry[]> {
+    const email = input.customerEmail?.trim().toLowerCase() || "";
+    const orderClean = (input.orderNumber?.trim() || "").replace(/^#/, "");
+    if (!email && !orderClean) return [];
+
+    const res = await this.pool.query<{
+      ticket_id: string;
+      order_number: string | null;
+      customer_email: string | null;
+      decision: string;
+      resolved_flag: number;
+      warehouse_knocked_flag: number;
+      issue_category: string | null;
+      summary: string | null;
+      updated_at: string;
+    }>(
+      `SELECT ticket_id, order_number, customer_email, decision,
+              resolved_flag, warehouse_knocked_flag, issue_category,
+              summary, updated_at
+       FROM processed_tickets
+       WHERE ($1 <> '' AND LOWER(COALESCE(customer_email, '')) = $1)
+          OR ($2 <> '' AND REPLACE(COALESCE(order_number, ''), '#', '') = $2)
+          OR ticket_id = $3
+       ORDER BY updated_at DESC
+       LIMIT 8`,
+      [email, orderClean, input.currentTicketId],
+    );
+
+    return res.rows.map((r) => ({
+      ticketId: r.ticket_id,
+      orderNumber: r.order_number,
+      customerEmail: r.customer_email,
+      decision: r.decision,
+      resolved: Boolean(r.resolved_flag),
+      warehouseKnocked: Boolean(r.warehouse_knocked_flag),
+      issueCategory: r.issue_category,
+      summary: r.summary,
+      updatedAt: r.updated_at,
+    }));
   }
 }

@@ -10,6 +10,7 @@ import {
   type ShopifyOrderSummary,
   type ZendeskTicketPayload,
 } from "@express-supports/shared";
+import type { CustomerHistoryEntry } from "../db/neonStore.js";
 import {
   buildStorePolicyPrompt,
   buildWarehouseDirectoryPrompt,
@@ -269,9 +270,23 @@ export class WorkerAiService {
   async extractLookupHints(
     ticket: ZendeskTicketPayload,
   ): Promise<{ orderNumber: string | null; customerEmail: string | null }> {
+    const previousText = (ticket.previousTickets ?? []).flatMap((pt) => [
+      pt.subject,
+      ...(pt.messages ?? []).map((m) => m.body),
+    ]);
+    const sideText = (ticket.sideConversations ?? []).flatMap((sc) => [
+      sc.subject,
+      ...(sc.messages ?? []).map((m) => m.body),
+    ]);
     const combined = ticket.messages
       .map((m) => m.body)
-      .concat(ticket.subject, ticket.orderNumberHint ?? "")
+      .concat(
+        ticket.subject,
+        ticket.orderNumberHint ?? "",
+        ...previousText,
+        ...sideText,
+        ...(ticket.interactionHistoryNotes ?? []),
+      )
       .join(" ");
 
     const regexOrder =
@@ -287,12 +302,13 @@ export class WorkerAiService {
 
     try {
       const result = await this.chatJson(
-        'Extract the Shopify order number and customer email from the support ticket. Return JSON: {"orderNumber": string|null, "customerEmail": string|null}.',
+        'Extract the Shopify order number and customer email from the support ticket and any previous ticket history. Return JSON: {"orderNumber": string|null, "customerEmail": string|null}.',
         JSON.stringify({
           subject: ticket.subject,
           customerEmailHint: ticket.customerEmail ?? null,
           orderNumberHint: ticket.orderNumberHint ?? null,
-          messages: ticket.messages.slice(-6),
+          messages: ticket.messages.slice(-12),
+          previousTickets: (ticket.previousTickets ?? []).slice(0, 3),
         }),
         ExtractionOutputSchema,
       );
@@ -308,6 +324,8 @@ export class WorkerAiService {
   async triageTicket(
     ticket: ZendeskTicketPayload,
     order: ShopifyOrderSummary | null,
+    internalHistory: CustomerHistoryEntry[] = [],
+    shopifyLookupError: string | null = null,
   ): Promise<z.output<typeof TicketTriageOutputSchema>> {
     const systemPrompt = `You are an e-commerce support automation specialist for ${this.cfg.brandName}.
 Analyze the customer's Zendesk ticket alongside the live Shopify order record (if found).
@@ -324,8 +342,13 @@ Decision rules:
      - category: MUST be one of these exact strings ONLY: "Packaging" | "Delivery" | "Missing Item" | "Damaged" | "Wrong Item" | "Other" (use "Delivery" for stuck shipments, unfulfilled orders, carrier delays, or lost packages — NEVER invent snake_case values like "stuck_shipment")
      - reason: concise factual explanation
      - priority: "High" | "Medium" | "Low"
-3. "needs_review": Order not found, ambiguous request, or complex refund/chargeback/privacy request.
+3. "needs_review": Order not found, Shopify order lookup unavailable ("shopifyLookupError" is non-null), ambiguous request, or complex refund/chargeback/privacy request. If "shopifyLookupError" is present, NEVER tell the customer their order could not be found in our system — draft a helpful reply without fabricating order details and mention in "summary" that Shopify lookup was temporarily unavailable.
 4. IMAGES: Inspect every attached image carefully and reflect findings in "summary", "issue.reason", and "suggestedReply".
+4b. PREVIOUS HISTORY & CONTINUITY (MANDATORY — DO NOT MISS ANY CONTEXT):
+   - Carefully read the ENTIRE current ticket thread from the earliest message to the latest (including internal notes marked "isInternal": true), ALL "previousTickets" (especially any ticket marked "isFollowupSource": true), ALL "sideConversations", "interactionHistoryNotes", and "internalSupportHistory".
+   - Carry forward all prior context: what the customer already sent or asked, what our team previously promised or confirmed, prior refunds/replacements, and whether the warehouse was already contacted.
+   - NEVER re-ask for information, order numbers, or photos the customer already provided earlier in this ticket or in a previous ticket.
+   - Keep internal notes ("isInternal": true), "sideConversations", and "internalSupportHistory" private — use them for accuracy and continuity, never expose raw internal notes or warehouse email threads to the customer.
 5. HUMANIZED ENGLISH, ACCURACY & FORMATTING (MANDATORY):
    - Write like a real, helpful support teammate — natural, warm, clear, and direct.
    - NEVER use robotic AI phrases ("Rest assured", "I understand your frustration", "I apologize for any inconvenience caused", "Please note that", "Thank you for your patience and understanding", "Kindly be advised", "Feel free to reach out").
@@ -370,12 +393,19 @@ Return ONLY JSON matching:
         ticket: {
           ticketId: ticket.ticketId,
           subject: ticket.subject,
+          status: ticket.ticketStatus ?? null,
+          tags: ticket.ticketTags ?? [],
           customerName: ticket.customerName,
           customerEmail: ticket.customerEmail,
           imageCount: ticket.images?.length ?? 0,
           messages: ticket.messages,
+          previousTickets: ticket.previousTickets ?? [],
+          sideConversations: ticket.sideConversations ?? [],
+          interactionHistoryNotes: ticket.interactionHistoryNotes ?? [],
         },
+        internalSupportHistory: internalHistory,
         shopifyOrder: order,
+        ...(shopifyLookupError ? { shopifyLookupError } : {}),
       }),
       TicketTriageOutputSchema,
       ticket.images ?? [],

@@ -1,4 +1,10 @@
-import type { ShopifyOrderSummary } from "@express-supports/shared";
+import {
+  isShopifyError,
+  parseShopifyHttpError,
+  sanitizeErrorText,
+  ShopifyError,
+  type ShopifyOrderSummary,
+} from "@express-supports/shared";
 import type { WorkerRuntimeConfig } from "../config.js";
 import type { NeonSupportStore, StoredShopifySession } from "../db/neonStore.js";
 
@@ -164,95 +170,324 @@ export class WorkerShopifyService {
     );
   }
 
-  private async resolveAccessToken(): Promise<string> {
+  private buildReconnectHint(prefix: string): string {
+    const canInstallApp = Boolean(
+      this.cfg.shopifyClientId && this.cfg.shopifyClientSecret,
+    );
+    const action = canInstallApp
+      ? "Reconnect Shopify via /api/shopify/install, set SHOPIFY_ADMIN_TOKEN, or re-authenticate Shopify CLI and run secrets:sync."
+      : "Re-authenticate Shopify CLI and run `npm run secrets:sync --workspace=@express-supports/worker`, or set a permanent SHOPIFY_ADMIN_TOKEN.";
+    return `${prefix} ${action}`;
+  }
+
+  private parseEnvSession(): StoredShopifySession | null {
+    if (!this.cfg.shopifyOauthSessionJson) return null;
+    try {
+      const parsed = JSON.parse(
+        this.cfg.shopifyOauthSessionJson,
+      ) as Partial<StoredShopifySession>;
+      if (!parsed.accessToken) return null;
+      return {
+        store: parsed.store || this.cfg.shopifyShopDomain,
+        clientId: parsed.clientId || SHOPIFY_CLI_CLIENT_ID,
+        accessToken: parsed.accessToken,
+        refreshToken: parsed.refreshToken,
+        expiresAt: parsed.expiresAt,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private isSessionExpired(session: StoredShopifySession): boolean {
+    const expMs = session.expiresAt ? new Date(session.expiresAt).getTime() : 0;
+    return expMs > 0 && expMs - EXPIRY_MARGIN_MS < Date.now();
+  }
+
+  private async refreshOauthSession(
+    session: StoredShopifySession,
+  ): Promise<StoredShopifySession> {
+    if (!session.refreshToken) {
+      throw new ShopifyError({
+        code: "SHOPIFY_INVALID_GRANT",
+        status: 401,
+        reauthRequired: true,
+        oauthError: "invalid_grant",
+        message: this.buildReconnectHint(
+          "Shopify OAuth session expired and has no active refresh token.",
+        ),
+      });
+    }
+
+    const res = await fetch(
+      `https://${this.cfg.shopifyShopDomain}/admin/oauth/access_token`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          client_id: session.clientId || SHOPIFY_CLI_CLIENT_ID,
+          grant_type: "refresh_token",
+          refresh_token: session.refreshToken,
+        }),
+      },
+    );
+
+    if (!res.ok) {
+      const rawBody = await res.text();
+      const parsed = parseShopifyHttpError(
+        res.status,
+        rawBody,
+        res.headers.get("x-request-id"),
+      );
+      console.error(
+        JSON.stringify({
+          event: "shopify_oauth_refresh_failed",
+          shop: this.cfg.shopifyShopDomain,
+          status: parsed.status,
+          code: parsed.code,
+          oauthError: parsed.oauthError,
+          detail: parsed.detail,
+          requestId: parsed.requestId,
+          reauthRequired: parsed.reauthRequired,
+        }),
+      );
+
+      const message =
+        parsed.code === "SHOPIFY_INVALID_GRANT"
+          ? this.buildReconnectHint(
+              "Shopify OAuth session expired or was revoked (invalid_grant).",
+            )
+          : parsed.reauthRequired
+            ? this.buildReconnectHint(
+                `Shopify OAuth refresh rejected (${parsed.status}: ${parsed.detail}).`,
+              )
+            : `Shopify OAuth token refresh failed (${parsed.status}): ${parsed.detail}`;
+
+      throw new ShopifyError({
+        code: parsed.code,
+        status: parsed.status,
+        reauthRequired: parsed.reauthRequired,
+        oauthError: parsed.oauthError,
+        requestId: parsed.requestId,
+        message,
+      });
+    }
+
+    const refreshed = (await res.json()) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+    };
+    if (!refreshed.access_token) {
+      throw new ShopifyError({
+        code: "SHOPIFY_API_ERROR",
+        status: res.status,
+        reauthRequired: true,
+        message: this.buildReconnectHint(
+          "Shopify OAuth refresh succeeded without returning an access token.",
+        ),
+      });
+    }
+
+    const updated: StoredShopifySession = {
+      store: this.cfg.shopifyShopDomain,
+      clientId: session.clientId || SHOPIFY_CLI_CLIENT_ID,
+      accessToken: refreshed.access_token,
+      refreshToken: refreshed.refresh_token || session.refreshToken,
+      expiresAt: refreshed.expires_in
+        ? new Date(Date.now() + refreshed.expires_in * 1000).toISOString()
+        : undefined,
+    };
+    await this.store.saveShopifySession(updated);
+    return updated;
+  }
+
+  private async resolveAccessToken(options?: {
+    forceRefresh?: boolean;
+  }): Promise<{
+    token: string;
+    source: "env_admin" | "db_admin" | "oauth_session";
+  }> {
     if (this.cfg.shopifyAdminToken) {
-      return this.cfg.shopifyAdminToken;
+      return { token: this.cfg.shopifyAdminToken, source: "env_admin" };
     }
 
     const permanentToken = await this.store.getShopifyAdminToken();
     if (permanentToken) {
-      return permanentToken;
+      return { token: permanentToken, source: "db_admin" };
     }
 
+    const envSession = this.parseEnvSession();
     let session = await this.store.getShopifySession();
-    if (!session && this.cfg.shopifyOauthSessionJson) {
-      try {
-        session = JSON.parse(this.cfg.shopifyOauthSessionJson) as StoredShopifySession;
-        await this.store.saveShopifySession(session);
-      } catch {
-        throw new Error("Invalid SHOPIFY_OAUTH_SESSION_JSON format.");
-      }
+
+    if (!session && envSession) {
+      session = envSession;
+      await this.store.saveShopifySession(session);
+    } else if (!session && this.cfg.shopifyOauthSessionJson) {
+      throw new ShopifyError({
+        code: "SHOPIFY_NOT_CONFIGURED",
+        reauthRequired: true,
+        message: this.buildReconnectHint("Invalid SHOPIFY_OAUTH_SESSION_JSON format."),
+      });
     }
 
     if (!session) {
-      throw new Error(
-        "Shopify credentials not configured. Set SHOPIFY_ADMIN_TOKEN or run `npm run secrets:sync --workspace=@express-supports/worker`.",
-      );
+      throw new ShopifyError({
+        code: "SHOPIFY_NOT_CONFIGURED",
+        reauthRequired: true,
+        message: this.buildReconnectHint("Shopify credentials are not configured."),
+      });
     }
 
-    const expMs = session.expiresAt ? new Date(session.expiresAt).getTime() : 0;
-    const isExpired = expMs > 0 && expMs - EXPIRY_MARGIN_MS < Date.now();
+    const needsRefresh = Boolean(options?.forceRefresh) || this.isSessionExpired(session);
+    if (!needsRefresh) {
+      return { token: session.accessToken, source: "oauth_session" };
+    }
 
-    if (isExpired && session.refreshToken) {
-      const res = await fetch(
-        `https://${this.cfg.shopifyShopDomain}/admin/oauth/access_token`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            client_id: session.clientId || SHOPIFY_CLI_CLIENT_ID,
-            grant_type: "refresh_token",
-            refresh_token: session.refreshToken,
-          }),
-        },
-      );
-      if (!res.ok) {
-        throw new Error(`Shopify OAuth token refresh failed (${res.status}): ${await res.text()}`);
+    try {
+      const refreshed = await this.refreshOauthSession(session);
+      return { token: refreshed.accessToken, source: "oauth_session" };
+    } catch (err) {
+      if (!isShopifyError(err) || !err.reauthRequired) {
+        throw err;
       }
-      const refreshed = (await res.json()) as {
-        access_token: string;
-        refresh_token?: string;
-        expires_in?: number;
-      };
-      session = {
-        store: this.cfg.shopifyShopDomain,
-        clientId: session.clientId || SHOPIFY_CLI_CLIENT_ID,
-        accessToken: refreshed.access_token,
-        refreshToken: refreshed.refresh_token || session.refreshToken,
-        expiresAt: refreshed.expires_in
-          ? new Date(Date.now() + refreshed.expires_in * 1000).toISOString()
-          : undefined,
-      };
-      await this.store.saveShopifySession(session);
-    }
 
-    return session.accessToken;
+      // If secrets:sync pushed a newer env session, try adopting/refreshing it before failing.
+      const hasNewerEnvSession = Boolean(
+        envSession &&
+          (envSession.refreshToken !== session.refreshToken ||
+            envSession.accessToken !== session.accessToken),
+      );
+      if (hasNewerEnvSession && envSession) {
+        console.warn(
+          JSON.stringify({
+            event: "shopify_oauth_fallback_to_env_session",
+            shop: this.cfg.shopifyShopDomain,
+          }),
+        );
+        if (!this.isSessionExpired(envSession) && !options?.forceRefresh) {
+          await this.store.saveShopifySession(envSession);
+          return { token: envSession.accessToken, source: "oauth_session" };
+        }
+        if (envSession.refreshToken && envSession.refreshToken !== session.refreshToken) {
+          try {
+            const refreshedEnv = await this.refreshOauthSession(envSession);
+            return { token: refreshedEnv.accessToken, source: "oauth_session" };
+          } catch {
+            // Fall through and clear stale DB session below.
+          }
+        }
+      }
+
+      // Clear the revoked/expired session from DB so future deploys/syncs aren't shadowed.
+      await this.store.clearShopifySession().catch(() => undefined);
+      throw err;
+    }
   }
 
   private async runGraphql(
     gql: string,
     variables: Record<string, unknown>,
+    allowAuthRetry = true,
   ): Promise<GraphQlOrdersResponse["data"]> {
-    const token = await this.resolveAccessToken();
+    const { token, source } = await this.resolveAccessToken();
     const endpoint = `https://${this.cfg.shopifyShopDomain}/admin/api/${this.cfg.shopifyApiVersion}/graphql.json`;
     const res = await fetch(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
+        Accept: "application/json",
         "X-Shopify-Access-Token": token,
       },
       body: JSON.stringify({ query: gql, variables }),
     });
 
+    if (res.status === 401 && allowAuthRetry && source === "oauth_session") {
+      // Token may have been rotated/revoked before local expiresAt; attempt one forced refresh.
+      const { token: freshToken } = await this.resolveAccessToken({
+        forceRefresh: true,
+      });
+      const retryRes = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "X-Shopify-Access-Token": freshToken,
+        },
+        body: JSON.stringify({ query: gql, variables }),
+      });
+      if (retryRes.ok) {
+        const retryJson = (await retryRes.json()) as GraphQlOrdersResponse;
+        if (retryJson.errors?.length) {
+          throw new ShopifyError({
+            code: "SHOPIFY_API_ERROR",
+            status: retryRes.status,
+            message: `Shopify GraphQL errors: ${retryJson.errors.map((e) => e.message).join("; ")}`,
+          });
+        }
+        return retryJson.data;
+      }
+      const retryBody = await retryRes.text();
+      const parsedRetry = parseShopifyHttpError(
+        retryRes.status,
+        retryBody,
+        retryRes.headers.get("x-request-id"),
+      );
+      throw new ShopifyError({
+        code: parsedRetry.code,
+        status: parsedRetry.status,
+        reauthRequired: parsedRetry.reauthRequired,
+        oauthError: parsedRetry.oauthError,
+        requestId: parsedRetry.requestId,
+        message: parsedRetry.reauthRequired
+          ? this.buildReconnectHint(
+              `Shopify authentication failed (${parsedRetry.status}: ${parsedRetry.detail}).`,
+            )
+          : `Shopify GraphQL error (${parsedRetry.status}): ${parsedRetry.detail}`,
+      });
+    }
+
     if (!res.ok) {
-      throw new Error(`Shopify GraphQL error (${res.status}): ${await res.text()}`);
+      const rawBody = await res.text();
+      const parsed = parseShopifyHttpError(
+        res.status,
+        rawBody,
+        res.headers.get("x-request-id"),
+      );
+      console.error(
+        JSON.stringify({
+          event: "shopify_graphql_failed",
+          shop: this.cfg.shopifyShopDomain,
+          status: parsed.status,
+          code: parsed.code,
+          detail: parsed.detail,
+          requestId: parsed.requestId,
+        }),
+      );
+      throw new ShopifyError({
+        code: parsed.code,
+        status: parsed.status,
+        reauthRequired: parsed.reauthRequired,
+        oauthError: parsed.oauthError,
+        requestId: parsed.requestId,
+        message: parsed.reauthRequired
+          ? this.buildReconnectHint(
+              `Shopify authentication failed (${parsed.status}: ${parsed.detail}).`,
+            )
+          : `Shopify GraphQL error (${parsed.status}): ${parsed.detail}`,
+      });
     }
 
     const json = (await res.json()) as GraphQlOrdersResponse;
     if (json.errors?.length) {
-      throw new Error(
-        `Shopify GraphQL errors: ${json.errors.map((e) => e.message).join("; ")}`,
-      );
+      throw new ShopifyError({
+        code: "SHOPIFY_API_ERROR",
+        status: res.status,
+        message: `Shopify GraphQL errors: ${json.errors.map((e) => e.message).join("; ")}`,
+      });
     }
     return json.data;
   }
@@ -535,8 +770,12 @@ export class WorkerShopifyService {
         };
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      order.stockNotice = `Could not load ${targetLocation} stock: ${msg}`;
+      const msg = sanitizeErrorText(err instanceof Error ? err.message : String(err));
+      if (/access denied|read_products|read_inventory|read_locations/i.test(msg)) {
+        order.stockNotice = `Grant Shopify scopes read_products, read_inventory, read_locations to view ${targetLocation} stock.`;
+      } else {
+        order.stockNotice = `Could not load ${targetLocation} stock: ${msg}`;
+      }
     }
   }
 }

@@ -914,6 +914,10 @@ svg {
   animation: pulseDot 1.3s ease-in-out infinite;
 }
 
+.progress-status-dot.warning {
+  background: var(--warn);
+}
+
 .progress-status-dot.error {
   background: #ef4444;
 }
@@ -998,6 +1002,14 @@ svg {
   color: var(--primary-ink);
 }
 
+.step-row.warning {
+  background: var(--warn-bg);
+}
+
+.step-row.warning .step-node {
+  color: var(--warn);
+}
+
 .step-row.error {
   background: var(--danger-bg);
 }
@@ -1063,10 +1075,55 @@ svg {
   margin-top: 2px;
 }
 
-.banner-text {
+.banner-content {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   min-width: 0;
   flex: 1;
+}
+
+.banner-text {
+  min-width: 0;
   font-weight: 500;
+}
+
+.banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.banner-action-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-decoration: none;
+  background: currentColor;
+  border: 1px solid currentColor;
+  transition: opacity 0.15s ease;
+}
+
+.banner-action-link > * {
+  color: var(--bg);
+}
+
+.banner-action-link:hover {
+  opacity: 0.88;
+}
+
+.link-chip-primary {
+  background: var(--warn);
+  border-color: var(--warn);
+  color: #ffffff;
+}
+
+.link-chip-primary:hover {
+  opacity: 0.9;
 }
 
 .banner-close {
@@ -1107,10 +1164,53 @@ svg {
   color: var(--success);
 }
 
+.banner.warning {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn);
+}
+
 .banner.error {
   background: var(--danger-bg);
   border: 1px solid var(--danger-border);
   color: var(--danger);
+}
+
+.shopify-warning-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 8px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn);
+}
+
+.shopify-warning-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.shopify-warning-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.shopify-warning-title {
+  font-size: 12px;
+  font-weight: 650;
+  flex: 1;
+}
+
+.shopify-warning-detail {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text);
+  overflow-wrap: anywhere;
 }
 
 /* ==========================================================================

@@ -3,6 +3,9 @@ import { cors } from "hono/cors";
 import {
   CreateEmailDraftSchema,
   ExecuteTicketActionSchema,
+  isShopifyError,
+  parseShopifyHttpError,
+  sanitizeErrorText,
   ZendeskTicketPayloadSchema,
 } from "@express-supports/shared";
 import { getWorkerConfig, WAREHOUSE_CONTACTS } from "./config.js";
@@ -60,16 +63,37 @@ app.use("*", async (c, next) => {
       }),
     );
   } catch (err) {
-    const errorMsg = err instanceof Error ? err.message : String(err);
+    const isShopify = isShopifyError(err);
+    const errorMsg = isShopify
+      ? err.message
+      : sanitizeErrorText(err instanceof Error ? err.message : String(err));
+    const statusCode = isShopify ? (err.reauthRequired ? 502 : 502) : 500;
     console.error(
       JSON.stringify({
         message: "request failed",
         method: c.req.method,
         path,
         error: errorMsg,
+        ...(isShopify
+          ? {
+              code: err.code,
+              reauthRequired: err.reauthRequired,
+              shopifyStatus: err.status,
+              requestId: err.requestId,
+            }
+          : {}),
       }),
     );
-    return c.json({ error: errorMsg }, 500);
+    return c.json(
+      isShopify
+        ? {
+            error: errorMsg,
+            code: err.code,
+            reauthRequired: err.reauthRequired,
+          }
+        : { error: errorMsg },
+      statusCode,
+    );
   }
 });
 
@@ -133,12 +157,21 @@ app.post("/api/tickets/analyze-stream", async (c) => {
       });
       await writeEvent({ type: "result", data: result });
     } catch (err) {
-      const errorMsg = err instanceof Error ? err.message : String(err);
+      const errorMsg = isShopifyError(err)
+        ? err.message
+        : sanitizeErrorText(err instanceof Error ? err.message : String(err));
       console.error(
         JSON.stringify({
           message: "analyze-stream failed",
           ticketId: parsed.data.ticketId,
           error: errorMsg,
+          ...(isShopifyError(err)
+            ? {
+                code: err.code,
+                reauthRequired: err.reauthRequired,
+                requestId: err.requestId,
+              }
+            : {}),
         }),
       );
       await writeEvent({
@@ -250,8 +283,23 @@ app.get("/api/shopify/callback", async (c) => {
   });
 
   if (!tokenRes.ok) {
+    const parsedErr = parseShopifyHttpError(
+      tokenRes.status,
+      await tokenRes.text(),
+      tokenRes.headers.get("x-request-id"),
+    );
+    console.error(
+      JSON.stringify({
+        event: "shopify_oauth_callback_failed",
+        shop,
+        status: parsedErr.status,
+        code: parsedErr.code,
+        detail: parsedErr.detail,
+        requestId: parsedErr.requestId,
+      }),
+    );
     return c.text(
-      `Shopify OAuth token exchange failed (${tokenRes.status}): ${await tokenRes.text()}`,
+      `Shopify OAuth token exchange failed (${parsedErr.status}): ${parsedErr.detail}`,
       502,
     );
   }
@@ -266,6 +314,7 @@ app.get("/api/shopify/callback", async (c) => {
 
   const workflow = new WorkerSupportWorkflow(c.env);
   await workflow.store.saveShopifyAdminToken(json.access_token);
+  await workflow.store.clearShopifySession().catch(() => undefined);
 
   return c.html(
     `<!doctype html><html><body style="font-family:system-ui;padding:32px;max-width:640px;margin:auto">

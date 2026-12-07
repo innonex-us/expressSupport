@@ -10,6 +10,7 @@ fs.mkdirSync(distDir, { recursive: true });
 await esbuild.build({
   entryPoints: {
     "background/serviceWorker": "src/background/serviceWorker.ts",
+    "content/networkTap": "src/content/networkTap.ts",
     "content/index": "src/content/index.ts",
     "sidebar/sidebar": "src/sidebar/sidebar.ts",
   },
