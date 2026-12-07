@@ -323,7 +323,15 @@ export class WorkerShopifyService {
     const envSession = this.parseEnvSession();
     let session = await this.store.getShopifySession();
 
-    if (!session && envSession) {
+    const envExp = envSession?.expiresAt ? new Date(envSession.expiresAt).getTime() : 0;
+    const dbExp = session?.expiresAt ? new Date(session.expiresAt).getTime() : 0;
+    const envIsNewer =
+      Boolean(envSession) &&
+      (!session ||
+        (envExp > dbExp && envSession!.accessToken !== session.accessToken) ||
+        (this.isSessionExpired(session) && !this.isSessionExpired(envSession!)));
+
+    if (envSession && envIsNewer) {
       session = envSession;
       await this.store.saveShopifySession(session);
     } else if (!session && this.cfg.shopifyOauthSessionJson) {

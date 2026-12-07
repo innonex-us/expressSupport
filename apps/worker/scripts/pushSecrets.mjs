@@ -16,10 +16,14 @@ if (!fs.existsSync(envPath)) {
 const parsed = dotenv.parse(fs.readFileSync(envPath, "utf8"));
 
 const shopifyStoreConfigCandidates = [
-  path.join(rootDir, "shopify-config/shopify-cli-store-nodejs/config.json"),
   path.join(os.homedir(), "Library/Preferences/shopify-cli-store-nodejs/config.json"),
   path.join(os.homedir(), ".config/shopify-cli-store-nodejs/config.json"),
+  path.join(rootDir, "shopify-config/shopify-cli-store-nodejs/config.json"),
 ];
+
+let bestShopifySess = null;
+let bestShopifySource = "";
+let bestShopifyExp = -1;
 
 for (const candidate of shopifyStoreConfigCandidates) {
   if (!fs.existsSync(candidate)) continue;
@@ -29,20 +33,28 @@ for (const candidate of shopifyStoreConfigCandidates) {
     if (firstStoreEntry && typeof firstStoreEntry === "object" && "sessionsByUserId" in firstStoreEntry) {
       const sess = Object.values(firstStoreEntry.sessionsByUserId)[0];
       if (sess && typeof sess === "object" && "accessToken" in sess) {
-        parsed.SHOPIFY_OAUTH_SESSION_JSON = JSON.stringify({
-          store: sess.store,
-          clientId: sess.clientId,
-          accessToken: sess.accessToken,
-          refreshToken: sess.refreshToken,
-          expiresAt: sess.expiresAt,
-        });
-        console.log(`Loaded Shopify OAuth session from ${path.basename(path.dirname(candidate))}`);
-        break;
+        const expMs = sess.expiresAt ? new Date(sess.expiresAt).getTime() : 0;
+        if (!bestShopifySess || expMs > bestShopifyExp) {
+          bestShopifySess = sess;
+          bestShopifyExp = expMs;
+          bestShopifySource = candidate;
+        }
       }
     }
   } catch {
     // ignore malformed session file
   }
+}
+
+if (bestShopifySess) {
+  parsed.SHOPIFY_OAUTH_SESSION_JSON = JSON.stringify({
+    store: bestShopifySess.store,
+    clientId: bestShopifySess.clientId,
+    accessToken: bestShopifySess.accessToken,
+    refreshToken: bestShopifySess.refreshToken,
+    expiresAt: bestShopifySess.expiresAt,
+  });
+  console.log(`Loaded newest Shopify OAuth session from ${path.basename(path.dirname(bestShopifySource))} (expires ${bestShopifySess.expiresAt || "unknown"})`);
 }
 
 const SECRET_KEYS = [
