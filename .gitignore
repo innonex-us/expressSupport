@@ -11,3 +11,4 @@ shopify-config/
 *.sqlite
 *.sqlite-journal
 .DS_Store
+.neon

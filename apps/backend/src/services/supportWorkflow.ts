@@ -10,9 +10,13 @@ import type {
 } from "@express-supports/shared";
 import { env } from "../config/env.js";
 import { resolveWarehouseRouting } from "../config/warehouseContacts.js";
-import { SupportStore } from "../db/sqlite.js";
+import { PostgresSupportStore } from "../db/postgres.js";
 import { NvidiaAiService } from "./ai.js";
 import { createEmailProvider, type EmailProvider } from "./email/index.js";
+import { NeonAuthService } from "./neonAuth.js";
+import { NeonFunctionsService } from "./neonFunctions.js";
+import { NeonRealtimeService } from "./neonRealtime.js";
+import { NeonStorageService } from "./neonStorage.js";
 import {
   NotionService,
   type FollowupOption,
@@ -21,20 +25,36 @@ import {
 import { ShopifyService } from "./shopify.js";
 
 export class SupportWorkflowService {
-  readonly store: SupportStore;
+  readonly store: PostgresSupportStore;
   readonly ai: NvidiaAiService;
-  readonly shopify: ShopifyService;
+  shopify: ShopifyService;
   readonly notion: NotionService;
   readonly email: EmailProvider;
+  readonly neonAuth: NeonAuthService;
+  readonly neonStorage: NeonStorageService;
+  readonly neonFunctions: NeonFunctionsService;
+  readonly neonRealtime: NeonRealtimeService;
 
   constructor() {
-    this.store = new SupportStore();
+    this.store = new PostgresSupportStore();
     this.ai = new NvidiaAiService();
-    this.shopify = new ShopifyService(
-      this.store.getKvState("shopify_admin_token"),
-    );
+    this.shopify = new ShopifyService(null);
     this.notion = new NotionService();
     this.email = createEmailProvider();
+    this.neonAuth = new NeonAuthService();
+    this.neonStorage = new NeonStorageService();
+    this.neonFunctions = new NeonFunctionsService();
+    this.neonRealtime = new NeonRealtimeService();
+  }
+
+  async init(): Promise<void> {
+    await this.store.migrate();
+    const persistedShopifyToken = await this.store.getKvState(
+      "shopify_admin_token",
+    );
+    if (persistedShopifyToken) {
+      this.shopify = new ShopifyService(persistedShopifyToken);
+    }
   }
 
   async analyzeTicket(
@@ -104,7 +124,7 @@ export class SupportWorkflowService {
     const resolvedEmail = order?.email ?? hints.customerEmail;
     const issueCategory = triage.issue?.category ?? null;
 
-    this.store.recordTicketAnalysis({
+    await this.store.recordTicketAnalysis({
       ticketId: payload.ticketId,
       orderNumber: resolvedOrderNumber,
       customerEmail: resolvedEmail,
@@ -114,7 +134,7 @@ export class SupportWorkflowService {
     });
 
     const orderValue = order?.totalPrice ? Number(order.totalPrice) || 0 : 0;
-    const affectedProducts = this.store.recordTicketProducts({
+    const affectedProducts = await this.store.recordTicketProducts({
       ticketId: payload.ticketId,
       products: (order?.lineItems ?? []).map((item) => ({
         title: item.title,
@@ -148,7 +168,7 @@ export class SupportWorkflowService {
       };
     }
 
-    const existing = this.store.getTicketNotionState(payload.ticketId);
+    const existing = await this.store.getTicketNotionState(payload.ticketId);
     let notionTrackerUrl: string | null = null;
     let notionAnalysisUrl: string | null = null;
     const notionTodoUrls: string[] = [];
@@ -205,13 +225,13 @@ export class SupportWorkflowService {
         orderValue: order ? orderValue : null,
         order,
       });
-      this.store.saveTicketNotionPage(payload.ticketId, saved.id, saved.url);
+      await this.store.saveTicketNotionPage(payload.ticketId, saved.id, saved.url);
       notionTrackerUrl = saved.url;
 
       for (const prodRow of affectedProducts) {
         const savedProd = await this.notion.upsertProductAnalytics(prodRow, order);
         if (!prodRow.notionPageId) {
-          this.store.saveProductNotionPageId(prodRow.productName, savedProd.id);
+          await this.store.saveProductNotionPageId(prodRow.productName, savedProd.id);
         }
       }
 
@@ -231,7 +251,7 @@ export class SupportWorkflowService {
 
       let createdTodosCount = 0;
       for (const todo of todos) {
-        const existingTodoUrl = this.store.getTicketTodoUrl(
+        const existingTodoUrl = await this.store.getTicketTodoUrl(
           payload.ticketId,
           todo.task,
         );
@@ -240,7 +260,7 @@ export class SupportWorkflowService {
           continue;
         }
         const createdTodo = await this.notion.createTodo(todo, "Zendesk");
-        this.store.saveTicketTodo(
+        await this.store.saveTicketTodo(
           payload.ticketId,
           todo.task,
           createdTodo.id,
@@ -264,7 +284,7 @@ export class SupportWorkflowService {
           });
           emailDraftId = draft.id;
           emailDraftUrl = draft.webUrl;
-          this.store.saveTicketEmailDraft(
+          await this.store.saveTicketEmailDraft(
             payload.ticketId,
             draft.id,
             draft.webUrl,
@@ -299,7 +319,7 @@ export class SupportWorkflowService {
         });
         emailDraftId = draft.id;
         emailDraftUrl = draft.webUrl;
-        this.store.saveTicketEmailDraft(
+        await this.store.saveTicketEmailDraft(
           payload.ticketId,
           draft.id,
           draft.webUrl,
@@ -340,7 +360,7 @@ export class SupportWorkflowService {
   ): Promise<ExecuteTicketActionResponse> {
     let notionIssueUrl: string | null = null;
     let warehouseEmailSent = false;
-    const existing = this.store.getTicketNotionState(payload.ticketId);
+    const existing = await this.store.getTicketNotionState(payload.ticketId);
 
     if (payload.action === "mark_resolved") {
       if (this.notion.isConfigured() && existing.notionPageId) {
@@ -364,7 +384,7 @@ export class SupportWorkflowService {
         notionIssueUrl = updated.url;
       }
 
-      this.store.recordTicketExecution({
+      await this.store.recordTicketExecution({
         ticketId: payload.ticketId,
         orderNumber: payload.orderNumber ?? null,
         customerEmail: payload.customerEmail ?? null,
@@ -373,10 +393,10 @@ export class SupportWorkflowService {
       });
 
       if (this.notion.isConfigured()) {
-        for (const prodRow of this.store.getAllProductAnalytics()) {
+        for (const prodRow of await this.store.getAllProductAnalytics()) {
           const savedProd = await this.notion.upsertProductAnalytics(prodRow);
           if (!prodRow.notionPageId) {
-            this.store.saveProductNotionPageId(prodRow.productName, savedProd.id);
+            await this.store.saveProductNotionPageId(prodRow.productName, savedProd.id);
           }
         }
       }
@@ -418,7 +438,7 @@ export class SupportWorkflowService {
         sku: null,
         orderValue: null,
       });
-      this.store.saveTicketNotionPage(payload.ticketId, saved.id, saved.url);
+      await this.store.saveTicketNotionPage(payload.ticketId, saved.id, saved.url);
       notionIssueUrl = saved.url;
     }
 
@@ -451,7 +471,7 @@ export class SupportWorkflowService {
       warehouseEmailSent = true;
     }
 
-    this.store.recordTicketExecution({
+    await this.store.recordTicketExecution({
       ticketId: payload.ticketId,
       orderNumber: payload.orderNumber ?? null,
       customerEmail: payload.customerEmail ?? null,
@@ -462,10 +482,10 @@ export class SupportWorkflowService {
     });
 
     if (this.notion.isConfigured()) {
-      for (const prodRow of this.store.getAllProductAnalytics()) {
+      for (const prodRow of await this.store.getAllProductAnalytics()) {
         const savedProd = await this.notion.upsertProductAnalytics(prodRow);
         if (!prodRow.notionPageId) {
-          this.store.saveProductNotionPageId(prodRow.productName, savedProd.id);
+          await this.store.saveProductNotionPageId(prodRow.productName, savedProd.id);
         }
       }
     }
@@ -527,7 +547,7 @@ export class SupportWorkflowService {
     const todoUrls: string[] = [];
 
     for (const msg of unread) {
-      if (this.store.hasProcessedEmail(msg.id)) {
+      if (await this.store.hasProcessedEmail(msg.id)) {
         continue;
       }
       scanned += 1;
@@ -549,7 +569,7 @@ export class SupportWorkflowService {
         todosCreated += 1;
       }
 
-      this.store.markEmailProcessed({
+      await this.store.markEmailProcessed({
         messageId: msg.id,
         provider: this.email.name,
         sender: msg.sender,
@@ -566,7 +586,7 @@ export class SupportWorkflowService {
     };
   }
 
-  getTodayMetrics(): DailyMetrics {
+  async getTodayMetrics(): Promise<DailyMetrics> {
     return this.store.getDailyMetrics();
   }
 
@@ -576,28 +596,28 @@ export class SupportWorkflowService {
     notionRecordUrl: string | null;
     notionReportUrl: string | null;
   }> {
-    const metrics = this.store.getDailyMetrics(dateStr);
-    const summaries = this.store.getDailyTicketSummaries(metrics.date);
+    const metrics = await this.store.getDailyMetrics(dateStr);
+    const summaries = await this.store.getDailyTicketSummaries(metrics.date);
     const summary = await this.ai.summarizeDay(metrics, summaries);
 
     let notionRecordUrl: string | null = null;
     let notionReportUrl: string | null = null;
 
     if (this.notion.isConfigured()) {
-      const existingId = this.store.getDailyNotionPageId(metrics.date);
+      const existingId = await this.store.getDailyNotionPageId(metrics.date);
       const saved = await this.notion.upsertDailyRecord(
         metrics,
         summary,
         existingId,
       );
-      this.store.saveDailyNotionPageId(metrics.date, saved.id);
+      await this.store.saveDailyNotionPageId(metrics.date, saved.id);
       notionRecordUrl = saved.url;
 
-      const products = this.store.getAllProductAnalytics();
+      const products = await this.store.getAllProductAnalytics();
       for (const prodRow of products) {
         const savedProd = await this.notion.upsertProductAnalytics(prodRow);
         if (!prodRow.notionPageId) {
-          this.store.saveProductNotionPageId(prodRow.productName, savedProd.id);
+          await this.store.saveProductNotionPageId(prodRow.productName, savedProd.id);
         }
       }
 
@@ -605,9 +625,9 @@ export class SupportWorkflowService {
         metrics,
         summary,
         products,
-        categories: this.store.getIssueCategoryCounts(),
+        categories: await this.store.getIssueCategoryCounts(),
       });
-      this.store.saveDailyReportSubpageId(metrics.date, reportSubpage.id);
+      await this.store.saveDailyReportSubpageId(metrics.date, reportSubpage.id);
       notionReportUrl = reportSubpage.url;
     }
 

@@ -10,16 +10,23 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1185.0",
+    "@aws-sdk/s3-request-presigner": "^3.1185.0",
     "@express-supports/shared": "*",
     "@fastify/cors": "^11.0.0",
+    "@neon/env": "^2.1.20",
+    "@neon/realtime": "^0.2.2",
     "@notionhq/client": "^2.3.0",
+    "@types/pg": "^8.23.1",
     "dotenv": "^16.4.7",
     "fastify": "^5.2.2",
     "googleapis": "^148.0.0",
     "imapflow": "^2.12.2",
+    "jose": "^6.3.0",
     "node-cron": "^3.0.3",
     "nodemailer": "^10.6.1",
     "openai": "^4.91.1",
+    "pg": "^8.23.1",
     "zod": "^3.24.2"
   },
   "devDependencies": {

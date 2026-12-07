@@ -34,10 +34,21 @@ export function registerApiRoutes(
     shopifyConfigured: workflow.shopify.isConfigured(),
     shopifyStore: env.SHOPIFY_SHOP_DOMAIN || null,
     stockLocation: env.SHOPIFY_STOCK_LOCATION,
-    aiModel: env.NVIDIA_MODEL,
+    aiModel: workflow.ai.isGatewayConfigured()
+      ? env.NEON_AI_GATEWAY_MODEL
+      : env.NVIDIA_MODEL,
     brandName: env.BRAND_NAME,
     agentName: env.AGENT_NAME,
     warehouseContacts: WAREHOUSE_CONTACTS,
+    neon: {
+      branch: env.NEON_BRANCH || null,
+      postgresConfigured: Boolean(env.DATABASE_URL),
+      authConfigured: workflow.neonAuth.isConfigured(),
+      aiGatewayConfigured: workflow.ai.isGatewayConfigured(),
+      objectStorageConfigured: workflow.neonStorage.isConfigured(),
+      functionsConfigured: workflow.neonFunctions.isConfigured(),
+      realtimeConfigured: workflow.neonRealtime.isConfigured(),
+    },
   }));
 
   app.post("/api/tickets/analyze", async (request, reply) => {
@@ -188,17 +199,125 @@ export function registerApiRoutes(
     if (!json.access_token) {
       return reply.code(502).type("text/plain").send("No access_token returned.");
     }
-    workflow.store.saveKvState("shopify_admin_token", json.access_token);
+    await workflow.store.saveKvState("shopify_admin_token", json.access_token);
     workflow.shopify.setAccessToken(json.access_token);
 
     return reply.type("text/html").send(
       `<!doctype html><html><body style="font-family:system-ui;padding:32px;max-width:640px;margin:auto">
         <h2>Shopify App Connected: ${env.BRAND_NAME}</h2>
         <p>Store: <code>${shop}</code></p>
-        <p>Permanent Admin API token saved to SQLite.</p>
+        <p>Permanent Admin API token saved to Postgres.</p>
         <p>Granted scopes: <code>${json.scope ?? ""}</code></p>
       </body></html>`,
     );
+  });
+
+  // Neon Postgres
+  app.get("/api/neon/postgres/ping", async () => {
+    return workflow.store.ping();
+  });
+
+  // Neon Auth
+  app.get("/api/neon/auth/config", async () => {
+    return workflow.neonAuth.getConfig();
+  });
+
+  app.get("/api/neon/auth/me", async (request, reply) => {
+    const authHeader = request.headers.authorization;
+    if (!authHeader?.startsWith("Bearer ")) {
+      return reply.code(401).send({ error: "Missing Bearer token" });
+    }
+    try {
+      const user = await workflow.neonAuth.verifyToken(authHeader.slice(7));
+      return reply.send({ ok: true, user });
+    } catch (err) {
+      return reply.code(401).send({
+        error: "Invalid Neon Auth token",
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  // Neon AI Gateway
+  app.get("/api/neon/ai/models", async (_request, reply) => {
+    try {
+      const result = await workflow.ai.listGatewayModels();
+      return reply.send(result);
+    } catch (err) {
+      return reply.code(502).send({
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  // Neon Object Storage
+  app.post("/api/neon/storage/upload", async (request, reply) => {
+    const body = (request.body ?? {}) as {
+      key?: string;
+      content?: string;
+      contentType?: string;
+    };
+    if (!body.key || typeof body.content !== "string") {
+      return reply.code(400).send({ error: "key and content are required" });
+    }
+    const result = await workflow.neonStorage.uploadObject(
+      body.key,
+      body.content,
+      body.contentType ?? "text/plain",
+    );
+    return reply.send({ ok: true, ...result });
+  });
+
+  app.get("/api/neon/storage/list", async (request) => {
+    const query = request.query as { prefix?: string };
+    const objects = await workflow.neonStorage.listObjects(query.prefix ?? "");
+    return { bucket: workflow.neonStorage.bucket, objects };
+  });
+
+  app.get("/api/neon/storage/url", async (request, reply) => {
+    const query = request.query as { key?: string; expiresIn?: string };
+    if (!query.key) {
+      return reply.code(400).send({ error: "key query param is required" });
+    }
+    const expiresIn = query.expiresIn ? Number(query.expiresIn) : 3600;
+    const url = await workflow.neonStorage.getPresignedDownloadUrl(
+      query.key,
+      expiresIn,
+    );
+    return reply.send({ key: query.key, url, expiresIn });
+  });
+
+  app.delete("/api/neon/storage/object", async (request, reply) => {
+    const query = request.query as { key?: string };
+    if (!query.key) {
+      return reply.code(400).send({ error: "key query param is required" });
+    }
+    await workflow.neonStorage.deleteObject(query.key);
+    return reply.send({ ok: true, deleted: query.key });
+  });
+
+  // Neon Functions
+  app.get("/api/neon/functions/:slug", async (request, reply) => {
+    const { slug } = request.params as { slug: string };
+    try {
+      const result = await workflow.neonFunctions.invoke(slug, "/");
+      return reply.send({ ok: result.status < 400, ...result });
+    } catch (err) {
+      return reply.code(502).send({
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  // Neon Realtime
+  app.post("/api/neon/realtime/seal", async (request, reply) => {
+    const body = (request.body ?? {}) as { limit?: number };
+    const limit =
+      typeof body.limit === "number" && body.limit > 0 && body.limit <= 100
+        ? body.limit
+        : 20;
+    const sealed = await workflow.neonRealtime.sealRecentTickets(limit);
+    return reply.send(sealed);
   });
 
   app.post("/api/debug/zendesk-dom", async (request, reply) => {

@@ -16,8 +16,17 @@ async function main(): Promise<void> {
   });
 
   const workflow = new SupportWorkflowService();
+  await workflow.init();
   registerApiRoutes(app, workflow);
   startSchedulers(workflow, app.log);
+
+  const shutdown = async () => {
+    await app.close();
+    await workflow.store.close();
+    process.exit(0);
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
 
   await app.listen({
     port: env.PORT,

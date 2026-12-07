@@ -191,8 +191,18 @@ function formatTeamEmail(rawBody: string): string {
 
 export class NvidiaAiService {
   private client: OpenAI | null;
+  private gatewayClient: OpenAI | null;
 
   constructor() {
+    this.gatewayClient =
+      env.NEON_AI_GATEWAY_TOKEN && env.NEON_AI_GATEWAY_BASE_URL
+        ? new OpenAI({
+            apiKey: env.NEON_AI_GATEWAY_TOKEN,
+            baseURL: `${env.NEON_AI_GATEWAY_BASE_URL}/v1`,
+            timeout: 20000,
+          })
+        : null;
+
     this.client = env.NVIDIA_API_KEY
       ? new OpenAI({
           apiKey: env.NVIDIA_API_KEY,
@@ -202,13 +212,51 @@ export class NvidiaAiService {
       : null;
   }
 
-  private assertClient(): OpenAI {
-    if (!this.client) {
-      throw new Error(
-        "NVIDIA_API_KEY is not configured. Add it to your .env file.",
-      );
+  isGatewayConfigured(): boolean {
+    return Boolean(this.gatewayClient);
+  }
+
+  async listGatewayModels(): Promise<{
+    configured: boolean;
+    baseUrl: string | null;
+    models: Array<{ id: string; owned_by?: string; enabled?: boolean; unavailable_reason?: string }>;
+  }> {
+    if (!env.NEON_AI_GATEWAY_TOKEN || !env.NEON_AI_GATEWAY_BASE_URL) {
+      return { configured: false, baseUrl: null, models: [] };
     }
-    return this.client;
+    const res = await fetch(`${env.NEON_AI_GATEWAY_BASE_URL}/v1/models`, {
+      headers: {
+        Authorization: `Bearer ${env.NEON_AI_GATEWAY_TOKEN}`,
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`AI Gateway /v1/models failed (${res.status}): ${await res.text()}`);
+    }
+    const json = (await res.json()) as {
+      data?: Array<{
+        id: string;
+        owned_by?: string;
+        enabled?: boolean;
+        unavailable_reason?: string;
+      }>;
+    };
+    return {
+      configured: true,
+      baseUrl: `${env.NEON_AI_GATEWAY_BASE_URL}/v1`,
+      models: json.data ?? [],
+    };
+  }
+
+  private assertClient(): { client: OpenAI; isGateway: boolean } {
+    if (this.gatewayClient) {
+      return { client: this.gatewayClient, isGateway: true };
+    }
+    if (this.client) {
+      return { client: this.client, isGateway: false };
+    }
+    throw new Error(
+      "Neither NEON_AI_GATEWAY_TOKEN nor NVIDIA_API_KEY is configured. Add one to your .env file.",
+    );
   }
 
   private async chatJson<T>(
@@ -217,9 +265,13 @@ export class NvidiaAiService {
     schema: z.ZodType<T, z.ZodTypeDef, unknown>,
     imageUrls: string[] = [],
   ): Promise<T> {
-    const client = this.assertClient();
+    const { client: primaryClient, isGateway } = this.assertClient();
     const hasImages = imageUrls.length > 0;
-    const model = hasImages ? env.NVIDIA_VISION_MODEL : env.NVIDIA_MODEL;
+    const primaryModel = isGateway
+      ? env.NEON_AI_GATEWAY_MODEL
+      : hasImages
+        ? env.NVIDIA_VISION_MODEL
+        : env.NVIDIA_MODEL;
 
     const userContent = hasImages
       ? [
@@ -231,11 +283,11 @@ export class NvidiaAiService {
         ]
       : userPrompt;
 
-    const requestPayload = {
+    const buildPayload = (model: string, includeChatTemplateKwargs: boolean) => ({
       model,
       temperature: 0.1,
       max_tokens: 2000,
-      chat_template_kwargs: { enable_thinking: false },
+      ...(includeChatTemplateKwargs ? { chat_template_kwargs: { enable_thinking: false } } : {}),
       messages: [
         {
           role: "system" as const,
@@ -243,16 +295,30 @@ export class NvidiaAiService {
         },
         { role: "user" as const, content: userContent },
       ],
-    };
+    });
 
-    const response = await client.chat.completions.create(
-      requestPayload as unknown as OpenAI.ChatCompletionCreateParamsNonStreaming,
-    );
+    let response;
+    let activeModel = primaryModel;
+    try {
+      response = await primaryClient.chat.completions.create(
+        buildPayload(primaryModel, !isGateway) as unknown as OpenAI.ChatCompletionCreateParamsNonStreaming,
+      );
+    } catch (err) {
+      // If Neon AI Gateway returns 403 (e.g. prepaid credits not yet added) and NVIDIA fallback is configured, fall back cleanly
+      if (isGateway && this.client) {
+        activeModel = hasImages ? env.NVIDIA_VISION_MODEL : env.NVIDIA_MODEL;
+        response = await this.client.chat.completions.create(
+          buildPayload(activeModel, true) as unknown as OpenAI.ChatCompletionCreateParamsNonStreaming,
+        );
+      } else {
+        throw err;
+      }
+    }
 
     const content = response.choices[0]?.message?.content?.trim();
     if (!content) {
       throw new Error(
-        `AI model ${model} returned an empty response (finish_reason=${response.choices[0]?.finish_reason ?? "unknown"}).`,
+        `AI model ${activeModel} returned an empty response (finish_reason=${response.choices[0]?.finish_reason ?? "unknown"}).`,
       );
     }
     const parsed = extractJsonObject(content);
@@ -440,13 +506,13 @@ Return ONLY JSON:
     metrics: DailyMetrics,
     ticketSummaries: string[],
   ): Promise<string> {
-    if (!this.client || ticketSummaries.length === 0) {
+    if ((!this.gatewayClient && !this.client) || ticketSummaries.length === 0) {
       return `Processed ${metrics.ticketsAnalyzed} tickets (${metrics.autoDraftedResolved} resolved, ${metrics.warehouseKnocked} warehouse escalations, ${metrics.issuesLogged} Notion issues) and scanned ${metrics.emailsScanned} emails (${metrics.todosCreated} todos).`;
     }
 
-    const client = this.assertClient();
+    const { client, isGateway } = this.assertClient();
     const res = await client.chat.completions.create({
-      model: env.NVIDIA_MODEL,
+      model: isGateway ? env.NEON_AI_GATEWAY_MODEL : env.NVIDIA_MODEL,
       temperature: 0.2,
       max_tokens: 300,
       messages: [

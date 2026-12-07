@@ -104,6 +104,25 @@ const EnvSchema = z.object({
       "CAPITAL LOGISTICS & WAREHOUSING\\n3751 Seville Ave\\nVernon, CA 90058",
     )
     .transform((v) => v.replace(/\\n/g, "\n")),
+
+  // Neon Services
+  DATABASE_URL: z.string().optional().default(""),
+  DATABASE_URL_UNPOOLED: z.string().optional().default(""),
+  NEON_BRANCH: z.string().optional().default(""),
+  NEON_BRANCH_ID: z.string().optional().default(""),
+  NEON_FUNCTION_HOST_SUFFIX: z.string().optional().default(""),
+  NEON_AUTH_BASE_URL: z.string().optional().default(""),
+  NEON_AUTH_JWKS_URL: z.string().optional().default(""),
+  NEON_REALTIME_URL: z.string().optional().default(""),
+  NEON_REALTIME_SECRET: z.string().optional().default(""),
+  AWS_ACCESS_KEY_ID: z.string().optional().default(""),
+  AWS_SECRET_ACCESS_KEY: z.string().optional().default(""),
+  AWS_ENDPOINT_URL_S3: z.string().optional().default(""),
+  AWS_REGION: z.string().optional().default(""),
+  NEON_AI_GATEWAY_TOKEN: z.string().optional().default(""),
+  NEON_AI_GATEWAY_BASE_URL: z.string().optional().default(""),
+  NEON_AI_GATEWAY_MODEL: z.string().default("gpt-5-mini"),
+  NEON_STORAGE_BUCKET: z.string().default("uploads"),
 });
 
 export type AppEnv = z.infer<typeof EnvSchema>;
