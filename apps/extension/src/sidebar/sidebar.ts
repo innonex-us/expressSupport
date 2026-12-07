@@ -32,6 +32,8 @@ interface TabSessionState {
 
 const SESSION_STORAGE_KEY = "es_tab_states_v1";
 const DEFAULT_BACKEND_URL = "https://express-supports-api.blockforgetech-c34.workers.dev";
+const FOLLOWUP_SHEET_URL =
+  "https://docs.google.com/spreadsheets/d/1a9-5g2-1o4PpANe3kI_0DWSOY85yxvE7Gvq9slC5ZLw/edit?gid=0#gid=0";
 
 interface HealthResponse {
   ok: boolean;
@@ -57,6 +59,7 @@ interface HealthResponse {
 }
 
 type ActiveTabView = "ticket" | "ops" | "settings";
+type ThemeMode = "light" | "dark";
 
 function sendBg<T>(message: unknown): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -82,9 +85,31 @@ function escapeHtml(str: string): string {
     .replace(/"/g, "&quot;");
 }
 
+function formatDraftCount(text: string): string {
+  const trimmed = text.trim();
+  const words = trimmed ? trimmed.split(/\s+/).length : 0;
+  const chars = text.length;
+  return `${words}w · ${chars}c`;
+}
+
+function formatMs(ms: number): string {
+  return `${ms.toLocaleString()} ms`;
+}
+
+function formatEmailProvider(provider: string | undefined | null): string {
+  const raw = (provider || "gmail").trim().toLowerCase();
+  if (raw === "gmail") return "Gmail";
+  if (raw === "outlook") return "Outlook";
+  if (raw === "google") return "Gmail";
+  return raw.toUpperCase();
+}
+
 class SidebarController {
   private root = document.getElementById("app")!;
   private activeView: ActiveTabView = "ticket";
+  private theme: ThemeMode = "light";
+  private healthExpanded: boolean | null = null;
+  private showApiSecret = false;
   private loading = false;
   private health: HealthResponse | null = null;
   private healthError = "";
@@ -110,6 +135,26 @@ class SidebarController {
   private expandDraftEmailDefault = true;
   private copiedDraft = false;
   private copyResetTimer: number | null = null;
+  private copiedWarehouseLabel: string | null = null;
+  private whCopyResetTimer: number | null = null;
+
+  private applyTheme() {
+    document.documentElement.dataset.theme = this.theme;
+  }
+
+  private async setTheme(next: ThemeMode) {
+    if (this.theme === next) return;
+    this.syncDraftFromDom();
+    this.syncSettingsFromDom();
+    this.theme = next;
+    this.applyTheme();
+    try {
+      await chrome.storage.sync.set({ theme: this.theme });
+    } catch {
+      // ignore storage errors
+    }
+    this.render();
+  }
 
   async init() {
     const stored = await chrome.storage.sync.get({
@@ -120,6 +165,7 @@ class SidebarController {
       expandLiveProgressDefault: false,
       expandDeliveryDefault: false,
       expandDraftEmailDefault: true,
+      theme: "light",
     });
     this.backendUrl = String(stored.backendUrl || DEFAULT_BACKEND_URL);
     this.apiSecret = String(stored.apiSecret || "");
@@ -130,6 +176,9 @@ class SidebarController {
     this.expandLiveProgressDefault = Boolean(stored.expandLiveProgressDefault);
     this.expandDeliveryDefault = Boolean(stored.expandDeliveryDefault);
     this.expandDraftEmailDefault = Boolean(stored.expandDraftEmailDefault);
+    this.theme = stored.theme === "dark" ? "dark" : "light";
+    this.applyTheme();
+
     this.liveProgressCollapsed = !this.expandLiveProgressDefault;
     this.deliveryCollapsed = !this.expandDeliveryDefault;
     this.draftEmailCollapsed = !this.expandDraftEmailDefault;
@@ -276,7 +325,7 @@ class SidebarController {
     this.loading = true;
     this.analysis = null;
     this.banner = null;
-    this.liveProgressCollapsed = !this.expandLiveProgressDefault;
+    this.liveProgressCollapsed = false;
     this.deliveryCollapsed = !this.expandDeliveryDefault;
     this.draftEmailCollapsed = !this.expandDraftEmailDefault;
     this.openStockIndexes.clear();
@@ -378,6 +427,7 @@ class SidebarController {
       });
 
       this.analysis = result;
+      this.liveProgressCollapsed = !this.expandLiveProgressDefault;
       this.banner = { kind: "success", text: "Analysis complete. Review draft before inserting." };
       await this.persistTabStates();
       await this.refreshHealthAndMetrics();
@@ -565,7 +615,7 @@ class SidebarController {
     }
   }
 
-  private async handleSaveSettings() {
+  private syncSettingsFromDom() {
     const urlInput = document.getElementById("cfg-url") as HTMLInputElement | null;
     const secretInput = document.getElementById("cfg-secret") as HTMLInputElement | null;
     const ccInput = document.getElementById("cfg-cc") as HTMLInputElement | null;
@@ -574,13 +624,17 @@ class SidebarController {
     const expDelivInput = document.getElementById("cfg-exp-delivery") as HTMLInputElement | null;
     const expDraftInput = document.getElementById("cfg-exp-draft") as HTMLInputElement | null;
 
-    this.backendUrl = urlInput?.value.trim() || DEFAULT_BACKEND_URL;
-    this.apiSecret = secretInput?.value.trim() || "";
-    this.defaultZendeskCc = ccInput?.value.trim() || "";
+    if (urlInput) this.backendUrl = urlInput.value.trim() || DEFAULT_BACKEND_URL;
+    if (secretInput) this.apiSecret = secretInput.value.trim();
+    if (ccInput) this.defaultZendeskCc = ccInput.value.trim();
     if (incCcInput) this.includeCc = incCcInput.checked;
     if (expLiveInput) this.expandLiveProgressDefault = expLiveInput.checked;
     if (expDelivInput) this.expandDeliveryDefault = expDelivInput.checked;
     if (expDraftInput) this.expandDraftEmailDefault = expDraftInput.checked;
+  }
+
+  private async handleSaveSettings() {
+    this.syncSettingsFromDom();
 
     this.liveProgressCollapsed = !this.expandLiveProgressDefault;
     this.deliveryCollapsed = !this.expandDeliveryDefault;
@@ -594,6 +648,7 @@ class SidebarController {
       expandLiveProgressDefault: this.expandLiveProgressDefault,
       expandDeliveryDefault: this.expandDeliveryDefault,
       expandDraftEmailDefault: this.expandDraftEmailDefault,
+      theme: this.theme,
     });
     this.banner = { kind: "success", text: "Settings & preferences saved." };
     await this.refreshHealthAndMetrics();
@@ -708,7 +763,7 @@ class SidebarController {
       }
       this.banner = {
         kind: "success",
-        text: `Draft email saved to ${res.provider.toUpperCase()} Drafts.`,
+        text: `Draft email saved to ${formatEmailProvider(res.provider)} Drafts.`,
       };
     } catch (err) {
       this.banner = {
@@ -811,6 +866,22 @@ class SidebarController {
     });
   }
 
+  private renderSwitchRow(
+    id: string,
+    checked: boolean,
+    labelHtml: string,
+  ): string {
+    return `
+      <label class="switch-row" for="${id}">
+        <span class="switch-label">${labelHtml}</span>
+        <span class="switch-control">
+          <input type="checkbox" class="switch-input" id="${id}" ${checked ? "checked" : ""} />
+          <span class="switch-track"><span class="switch-thumb"></span></span>
+        </span>
+      </label>
+    `;
+  }
+
   private renderDeliveryCard(order: NonNullable<TicketAnalysisResult["order"]>): string {
     const delivery = order.delivery;
     const fulfillments = delivery?.fulfillments ?? [];
@@ -866,7 +937,7 @@ class SidebarController {
     const isCollapsed = this.deliveryCollapsed;
 
     return `
-      <div class="card${isCollapsed ? " is-collapsed" : ""}">
+      <section class="card card-inspector${isCollapsed ? " is-collapsed" : ""}">
         <button
           type="button"
           class="card-header-toggle"
@@ -875,7 +946,7 @@ class SidebarController {
           aria-controls="delivery-card-body"
           title="${isCollapsed ? "Expand Delivery Information" : "Collapse Delivery Information"}"
         >
-          <span class="section-label">${ICONS.truck}<span>Delivery Information</span></span>
+          <span class="section-label">${ICONS.truck}<span>Delivery Info</span></span>
           <span class="card-header-right">
             ${shippingMethod ? `<span class="pill pill-muted">${escapeHtml(shippingMethod)}</span>` : ""}
             <span class="status-tag ${statusCls}">${escapeHtml(statusLabel)}</span>
@@ -944,7 +1015,7 @@ class SidebarController {
         }
         </div>`
         }
-      </div>
+      </section>
     `;
   }
 
@@ -980,13 +1051,13 @@ class SidebarController {
       .join("");
 
     return `
-      <div class="card">
+      <section class="card card-inspector">
         <div class="card-header">
-          <span class="section-label">${ICONS.listTodo}<span>AI Triage Todo List</span></span>
+          <span class="section-label">${ICONS.listTodo}<span>Action Todos</span></span>
           <span class="pill mono">${todos.length} ${todos.length === 1 ? "task" : "tasks"}</span>
         </div>
         <div class="triage-todos-list">${itemsHtml}</div>
-      </div>
+      </section>
     `;
   }
 
@@ -1002,10 +1073,11 @@ class SidebarController {
           ? "Internal"
           : "Customer";
     const draftUrl = this.analysis?.emailDraftUrl ?? null;
-    const providerLabel = (this.health?.emailProvider || "gmail").toUpperCase();
+    const providerLabel = formatEmailProvider(this.health?.emailProvider);
+    const imageCount = this.activeTicket?.images?.length ?? 0;
 
     return `
-      <div class="card${isCollapsed ? " is-collapsed" : ""}">
+      <section class="card card-inspector${isCollapsed ? " is-collapsed" : ""}">
         <button
           type="button"
           class="card-header-toggle"
@@ -1014,7 +1086,7 @@ class SidebarController {
           aria-controls="draft-email-card-body"
           title="${isCollapsed ? "Expand Draft Email" : "Collapse Draft Email"}"
         >
-          <span class="section-label">${ICONS.mail}<span>Draft Email</span></span>
+          <span class="section-label">${ICONS.mail}<span>Internal Draft Email</span></span>
           <span class="card-header-right">
             <span class="pill ${draft.audience === "warehouse" ? "knock_warehouse" : "resolve"}">${audienceLabel}</span>
             ${draftUrl ? `<span class="status-tag ok">Saved</span>` : ""}
@@ -1026,19 +1098,29 @@ class SidebarController {
           isCollapsed
             ? ""
             : `<div class="draft-email-body" id="draft-email-card-body">
-                <label class="field-label">
-                  <span>To</span>
-                  <input id="draft-email-to" class="mono" type="text" value="${escapeHtml(draft.to ?? "")}" placeholder="recipient@example.com" />
-                </label>
-                <label class="field-label">
-                  <span>CC</span>
-                  <input id="draft-email-cc" class="mono" type="text" value="${escapeHtml(draft.cc ?? "")}" placeholder="Optional CC recipients" />
-                </label>
-                <label class="field-label">
-                  <span>Subject</span>
-                  <input id="draft-email-subject" type="text" value="${escapeHtml(draft.subject)}" />
-                </label>
-                <textarea id="draft-email-body" class="draft-email-textarea">${escapeHtml(draft.body)}</textarea>
+                <div class="mail-composer-box">
+                  <label class="mail-header-row">
+                    <span class="mail-header-label">To</span>
+                    <input id="draft-email-to" class="mail-header-input mono" type="text" value="${escapeHtml(draft.to ?? "")}" placeholder="recipient@example.com" />
+                  </label>
+                  <label class="mail-header-row">
+                    <span class="mail-header-label">CC</span>
+                    <input id="draft-email-cc" class="mail-header-input mono" type="text" value="${escapeHtml(draft.cc ?? "")}" placeholder="Optional CC recipients" />
+                  </label>
+                  <label class="mail-header-row">
+                    <span class="mail-header-label">Subject</span>
+                    <input id="draft-email-subject" class="mail-header-input" type="text" value="${escapeHtml(draft.subject)}" placeholder="Subject line" />
+                  </label>
+                  <textarea id="draft-email-body" class="mail-body-textarea">${escapeHtml(draft.body)}</textarea>
+                </div>
+                ${
+                  imageCount > 0
+                    ? `<div class="attachment-pill">
+                        ${ICONS.paperclip}
+                        <span>${imageCount} ticket ${imageCount === 1 ? "image" : "images"} will attach</span>
+                      </div>`
+                    : ""
+                }
                 <div class="row">
                   <button type="button" class="btn btn-secondary" id="btn-copy-email-draft">
                     ${ICONS.copy}
@@ -1058,12 +1140,12 @@ class SidebarController {
                 }
               </div>`
         }
-      </div>
+      </section>
     `;
   }
 
   private renderHealthChip(label: string, ok: boolean): string {
-    return `<span class="health-chip ${ok ? "ok" : "miss"}">${ok ? ICONS.checkCircle : ICONS.xCircle}<span>${escapeHtml(label)}</span></span>`;
+    return `<span class="health-chip ${ok ? "ok" : "miss"}"><span class="health-chip-dot"></span><span>${escapeHtml(label)}</span></span>`;
   }
 
   private renderBanner(): string {
@@ -1101,28 +1183,43 @@ class SidebarController {
                 : ICONS.circleDot;
         return `
           <div class="step-row ${s.status}">
-            <div class="step-left">
-              <span class="step-icon">${icon}</span>
-              <div>
-                <div class="step-title">${escapeHtml(s.label)}</div>
-                <div class="step-detail">${escapeHtml(s.detail)}</div>
-              </div>
+            <span class="step-node">${icon}</span>
+            <div class="step-body">
+              <div class="step-title">${escapeHtml(s.label)}</div>
+              <div class="step-detail">${escapeHtml(s.detail)}</div>
             </div>
-            ${s.elapsedMs !== undefined ? `<span class="step-time mono">${s.elapsedMs} ms</span>` : ""}
+            ${s.elapsedMs !== undefined ? `<span class="step-time mono">${formatMs(s.elapsedMs)}</span>` : ""}
           </div>
         `;
       })
       .join("");
 
     const doneCount = this.liveSteps.filter((s) => s.status === "done").length;
+    const hasError = this.liveSteps.some((s) => s.status === "error");
+    const isRunning = this.liveSteps.some((s) => s.status === "running");
     const totalCount = this.liveSteps.length;
     const allDone = totalCount > 0 && doneCount === totalCount;
     const timedSteps = this.liveSteps.filter((s) => s.elapsedMs !== undefined);
     const totalMs = timedSteps.reduce((acc, s) => acc + (s.elapsedMs ?? 0), 0);
     const isCollapsed = this.liveProgressCollapsed;
 
+    const statusWord = hasError
+      ? "Error"
+      : isRunning
+        ? "Analyzing"
+        : allDone
+          ? "Completed"
+          : "Progress";
+    const dotCls = hasError
+      ? "error"
+      : isRunning
+        ? "running"
+        : allDone
+          ? "done"
+          : "";
+
     return `
-      <div class="card${isCollapsed ? " is-collapsed" : ""}">
+      <section class="progress-card${isCollapsed ? " is-collapsed" : ""}">
         <button
           type="button"
           class="card-header-toggle"
@@ -1131,15 +1228,16 @@ class SidebarController {
           aria-controls="live-steps-list"
           title="${isCollapsed ? "Expand Live Progress" : "Collapse Live Progress"}"
         >
-          <span class="section-label">${ICONS.activity}<span>Live Progress</span></span>
+          <span class="progress-summary-left">
+            <span class="progress-status-dot ${dotCls}"></span>
+            <span class="progress-summary-text">${statusWord} · <span class="mono">${doneCount}/${totalCount}</span>${timedSteps.length > 0 ? ` · <span class="mono">${formatMs(totalMs)}</span>` : ""}</span>
+          </span>
           <span class="card-header-right">
-            ${timedSteps.length > 0 ? `<span class="step-total-time mono">${totalMs} ms</span>` : ""}
-            <span class="pill mono${allDone ? " resolve" : ""}">${doneCount}/${totalCount}</span>
             <span class="collapse-chevron">${ICONS.chevronDown}</span>
           </span>
         </button>
-        ${isCollapsed ? "" : `<div class="steps-list" id="live-steps-list">${rows}</div>`}
-      </div>
+        ${isCollapsed ? "" : `<div class="steps-timeline" id="live-steps-list">${rows}</div>`}
+      </section>
     `;
   }
 
@@ -1167,21 +1265,34 @@ class SidebarController {
     const orderTotal = order
       ? this.formatOrderTotal(order.totalPrice, order.currencyCode)
       : "";
-    const fulfillmentUpper = (order?.fulfillmentStatus || "UNFULFILLED").toUpperCase();
-    const financialUpper = (order?.financialStatus || "UNKNOWN").toUpperCase();
-    const isFulfilled = fulfillmentUpper === "FULFILLED";
-    const isPaid = financialUpper === "PAID";
+
+    const fulfillmentUpper = (order?.fulfillmentStatus || "UNFULFILLED").replace(/_/g, " ").toUpperCase();
+    const financialUpper = (order?.financialStatus || "UNKNOWN").replace(/_/g, " ").toUpperCase();
+    const fulfillmentCls =
+      fulfillmentUpper === "FULFILLED"
+        ? "ok"
+        : /PARTIAL|PROGRESS/.test(fulfillmentUpper)
+          ? "info"
+          : "warn";
+    const financialCls =
+      financialUpper === "PAID"
+        ? "ok"
+        : /REFUNDED|VOIDED/.test(financialUpper) && !/PARTIAL/.test(financialUpper)
+          ? "danger"
+          : /PARTIAL|PENDING|AUTHORIZED/.test(financialUpper)
+            ? "warn"
+            : "";
 
     return `
-      <div class="card">
+      <section class="card card-command">
         <div class="card-header">
           <span class="section-label">${ICONS.ticket}<span>Active Ticket</span></span>
-          <span class="pill mono ${this.activeTicketId ? "" : "pill-muted"}">${this.activeTicketId ? `#${escapeHtml(this.activeTicketId)}` : "No Ticket Open"}</span>
+          <span class="pill mono ${this.activeTicketId ? "pill-ticket-id" : "pill-muted"}">${this.activeTicketId ? `#${escapeHtml(this.activeTicketId)}` : "No Ticket Open"}</span>
         </div>
         ${
           this.activeTicket?.subject
             ? `<div class="ticket-subject">${escapeHtml(this.activeTicket.subject)}</div>`
-            : `<div class="ticket-empty">Open a ticket in Zendesk to inspect order details and generate a reply.</div>`
+            : `<div class="ticket-empty">Open a Zendesk ticket to inspect Shopify orders, stock levels, and generate a tailored reply.</div>`
         }
         ${
           ticketEmail || imageCount > 0
@@ -1203,7 +1314,7 @@ class SidebarController {
           ${this.loading ? ICONS.loader : ICONS.sparkles}
           <span>${this.loading ? "Analyzing..." : this.analysis ? "Re-Analyze Ticket" : "Analyze Ticket & Check Shopify"}</span>
         </button>
-      </div>
+      </section>
 
       ${this.renderLiveSteps()}
 
@@ -1212,7 +1323,7 @@ class SidebarController {
       ${
         this.analysis
           ? `
-        <div class="card">
+        <section class="card card-triage decision-${escapeHtml(this.analysis.decision)}">
           <div class="card-header">
             <span class="section-label">${ICONS.sparkles}<span>AI Triage</span></span>
             <div class="header-badges">
@@ -1222,11 +1333,25 @@ class SidebarController {
           </div>
           <div class="triage-summary">${escapeHtml(this.analysis.summary)}</div>
           ${
+            this.analysis.issue
+              ? `<div class="issue-inline">
+                  <div class="issue-inline-top">
+                    <div class="issue-inline-left">
+                      <span class="issue-inline-label">${ICONS.alertTriangle}<span>Issue</span></span>
+                      <span class="category-tag">${escapeHtml(this.analysis.issue.category)}</span>
+                    </div>
+                    <span class="pill priority-${escapeHtml(this.analysis.issue.priority.toLowerCase())}">${escapeHtml(this.analysis.issue.priority)} Priority</span>
+                  </div>
+                  <div class="issue-reason">${escapeHtml(this.analysis.issue.reason)}</div>
+                </div>`
+              : ""
+          }
+          ${
             this.analysis.notionTrackerUrl || this.analysis.notionAnalysisUrl
               ? `<div class="link-chips">
                   ${
                     this.analysis.notionTrackerUrl
-                      ? `<a class="link-chip" href="${escapeHtml(this.analysis.notionTrackerUrl)}" target="_blank">${ICONS.fileText}<span>Followup Tracker</span>${ICONS.externalLink}</a>`
+                      ? `<a class="link-chip" href="${escapeHtml(this.analysis.notionTrackerUrl)}" target="_blank">${ICONS.fileText}<span>Notion Tracker</span>${ICONS.externalLink}</a>`
                       : ""
                   }
                   ${
@@ -1237,11 +1362,43 @@ class SidebarController {
                 </div>`
               : ""
           }
-        </div>
+        </section>
+
+        <section class="card card-hero">
+          <div class="card-header">
+            <span class="hero-title">${ICONS.clipboard}<span>Draft Reply</span></span>
+            <div class="composer-header-right">
+              <span class="draft-counter mono" id="draft-counter">${escapeHtml(formatDraftCount(this.analysis.suggestedReply))}</span>
+              <button type="button" class="copy-btn${this.copiedDraft ? " copied" : ""}" id="btn-copy-draft" title="Copy draft to clipboard">
+                ${this.copiedDraft ? ICONS.check : ICONS.copy}
+                <span>${this.copiedDraft ? "Copied" : "Copy"}</span>
+              </button>
+            </div>
+          </div>
+          <textarea id="draft-reply" class="hero-textarea">${escapeHtml(this.analysis.suggestedReply)}</textarea>
+          ${
+            this.defaultZendeskCc
+              ? this.renderSwitchRow(
+                  "chk-include-cc",
+                  this.includeCc,
+                  `Add Zendesk CC: <strong class="mono">${escapeHtml(this.defaultZendeskCc)}</strong>`,
+                )
+              : ""
+          }
+          <div class="row">
+            <button class="btn btn-primary" id="btn-insert">${ICONS.send}<span>Insert Draft</span></button>
+            <button class="btn btn-success" id="btn-resolved" ${this.loading ? "disabled" : ""}>${ICONS.checkCircle}<span>Mark Resolved</span></button>
+          </div>
+          <div class="action-divider"></div>
+          <button class="btn btn-danger-outline" id="btn-warehouse" ${this.loading ? "disabled" : ""}>
+            ${ICONS.truck}
+            <span>Knock Warehouse & Log to Notion</span>
+          </button>
+        </section>
 
         ${this.renderTriageTodosCard()}
 
-        <div class="card">
+        <section class="card card-inspector">
           <div class="card-header">
             <span class="section-label">${ICONS.package}<span>Shopify Order</span></span>
             ${
@@ -1256,13 +1413,20 @@ class SidebarController {
           ${
             order
               ? `
-            <div class="status-pills">
-              <span class="status-tag ${isFulfilled ? "ok" : "warn"}">${escapeHtml(fulfillmentUpper)}</span>
-              <span class="status-tag ${isPaid ? "ok" : ""}">${escapeHtml(financialUpper)}</span>
+            <div class="order-status-bar">
+              <div class="status-pills">
+                <span class="status-tag ${fulfillmentCls}">${escapeHtml(fulfillmentUpper)}</span>
+                <span class="status-tag ${financialCls}">${escapeHtml(financialUpper)}</span>
+              </div>
+              ${
+                order.adminUrl
+                  ? `<a class="link-chip" href="${escapeHtml(order.adminUrl)}" target="_blank"><span>Shopify Admin</span>${ICONS.externalLink}</a>`
+                  : ""
+              }
             </div>
             <div class="order-customer">
               <div class="order-customer-name">${escapeHtml(order.customerName || "Customer")}</div>
-              <div class="order-customer-sub">${escapeHtml(order.email || "No email")}${order.shippingSummary ? ` &middot; ${escapeHtml(order.shippingSummary)}` : ""}</div>
+              <div class="order-customer-sub">${escapeHtml(order.email || "No email")}${order.shippingSummary ? ` · ${escapeHtml(order.shippingSummary)}` : ""}</div>
             </div>
             <div class="line-items">
               ${order.lineItems
@@ -1325,7 +1489,7 @@ class SidebarController {
                       ? `<details class="stock-collapse" data-stock-idx="${idx}"${this.openStockIndexes.has(idx) ? " open" : ""}>
                           <summary class="stock-collapse-summary">
                             <span class="stock-summary-left">
-                              <span class="stock-collapse-title">Stock Info</span>
+                              <span class="stock-collapse-title">Stock</span>
                               <span class="stock-pill ${stockCls}">${escapeHtml(stockLabel)}</span>
                             </span>
                             <span class="collapse-chevron">${ICONS.chevronDown}</span>
@@ -1350,7 +1514,7 @@ class SidebarController {
                 ? `<details class="stock-collapse">
                     <summary class="stock-collapse-summary">
                       <span class="stock-summary-left">
-                        <span class="stock-collapse-title">Stock Info</span>
+                        <span class="stock-collapse-title">Stock</span>
                         <span class="stock-pill warn">Scope required</span>
                       </span>
                       <span class="collapse-chevron">${ICONS.chevronDown}</span>
@@ -1361,64 +1525,12 @@ class SidebarController {
                   </details>`
                 : ""
             }
-            ${
-              order.adminUrl
-                ? `<div class="order-footer">
-                    <a class="link-chip" href="${escapeHtml(order.adminUrl)}" target="_blank"><span>Shopify Admin</span>${ICONS.externalLink}</a>
-                  </div>`
-                : ""
-            }
           `
               : `<div class="muted" style="font-size:12px;">No matching Shopify order found (Order: <span class="mono">${escapeHtml(this.analysis.extractedOrderNumber || "none")}</span>, Email: ${escapeHtml(this.analysis.extractedCustomerEmail || "none")})</div>`
           }
-        </div>
+        </section>
 
         ${order ? this.renderDeliveryCard(order) : ""}
-
-        ${
-          this.analysis.issue
-            ? `
-          <div class="card">
-            <div class="card-header">
-              <span class="section-label">${ICONS.alertTriangle}<span>Detected Issue</span></span>
-              <span class="pill priority-${escapeHtml(this.analysis.issue.priority.toLowerCase())}">${escapeHtml(this.analysis.issue.priority)} Priority</span>
-            </div>
-            <div class="issue-row">
-              <span class="category-tag">${escapeHtml(this.analysis.issue.category)}</span>
-              <span class="issue-reason">${escapeHtml(this.analysis.issue.reason)}</span>
-            </div>
-          </div>
-        `
-            : ""
-        }
-
-        <div class="card card-hero">
-          <div class="card-header">
-            <span class="section-label">${ICONS.clipboard}<span>Draft Reply</span></span>
-            <button type="button" class="copy-btn${this.copiedDraft ? " copied" : ""}" id="btn-copy-draft" title="Copy draft to clipboard">
-              ${this.copiedDraft ? ICONS.check : ICONS.copy}
-              <span>${this.copiedDraft ? "Copied" : "Copy"}</span>
-            </button>
-          </div>
-          <textarea id="draft-reply">${escapeHtml(this.analysis.suggestedReply)}</textarea>
-          ${
-            this.defaultZendeskCc
-              ? `<label class="cc-toggle">
-                  <input type="checkbox" id="chk-include-cc" ${this.includeCc ? "checked" : ""} />
-                  <span>Add Zendesk CC: <strong>${escapeHtml(this.defaultZendeskCc)}</strong></span>
-                </label>`
-              : ""
-          }
-          <div class="row">
-            <button class="btn btn-primary" id="btn-insert">${ICONS.clipboard}<span>Insert Draft</span></button>
-            <button class="btn btn-success" id="btn-resolved" ${this.loading ? "disabled" : ""}>${ICONS.checkCircle}<span>Mark Resolved</span></button>
-          </div>
-          <div class="action-divider"></div>
-          <button class="btn btn-danger-outline" id="btn-warehouse" ${this.loading ? "disabled" : ""}>
-            ${ICONS.truck}
-            <span>Knock Warehouse & Log to Notion</span>
-          </button>
-        </div>
 
         ${this.renderDraftEmailCard()}
       `
@@ -1431,7 +1543,7 @@ class SidebarController {
     const m = this.metrics;
     return `
       ${this.renderBanner()}
-      <div class="card">
+      <section class="card">
         <div class="card-header">
           <span class="section-label">${ICONS.calendar}<span>Today's Activity</span></span>
           <span class="pill mono ${m ? "" : "pill-muted"}">${escapeHtml(m?.date ?? "Offline")}</span>
@@ -1439,34 +1551,34 @@ class SidebarController {
         <div class="metrics-grid">
           <div class="metric-box accent-blue">
             <span class="metric-title">${ICONS.ticket}<span>Tickets</span></span>
-            <span class="metric-val tabular">${m ? m.ticketsAnalyzed : "-"}</span>
+            <span class="metric-val tabular">${m ? m.ticketsAnalyzed : "—"}</span>
           </div>
           <div class="metric-box accent-emerald">
             <span class="metric-title">${ICONS.checkCircle}<span>Resolved</span></span>
-            <span class="metric-val tabular">${m ? m.autoDraftedResolved : "-"}</span>
+            <span class="metric-val tabular">${m ? m.autoDraftedResolved : "—"}</span>
           </div>
           <div class="metric-box accent-rose">
             <span class="metric-title">${ICONS.truck}<span>Warehouse</span></span>
-            <span class="metric-val tabular">${m ? m.warehouseKnocked : "-"}</span>
+            <span class="metric-val tabular">${m ? m.warehouseKnocked : "—"}</span>
           </div>
           <div class="metric-box accent-amber">
             <span class="metric-title">${ICONS.listTodo}<span>Todos</span></span>
-            <span class="metric-val tabular">${m ? m.todosCreated : "-"}</span>
+            <span class="metric-val tabular">${m ? m.todosCreated : "—"}</span>
           </div>
         </div>
         <div class="metrics-summary-strip">
           <div class="summary-stat">
             <span class="summary-stat-label">Emails Scanned</span>
-            <span class="summary-stat-val tabular">${m ? m.emailsScanned : "-"}</span>
+            <span class="summary-stat-val tabular">${m ? m.emailsScanned : "—"}</span>
           </div>
           <div class="summary-stat">
             <span class="summary-stat-label">Issues Logged</span>
-            <span class="summary-stat-val tabular">${m ? m.issuesLogged : "-"}</span>
+            <span class="summary-stat-val tabular">${m ? m.issuesLogged : "—"}</span>
           </div>
         </div>
-      </div>
+      </section>
 
-      <div class="card">
+      <section class="card">
         <div class="card-header">
           <span class="section-label">${ICONS.mail}<span>Email & Notion Sync</span></span>
         </div>
@@ -1485,7 +1597,18 @@ class SidebarController {
             <span>Save Today's Record to Notion</span>
           </button>
         </div>
-      </div>
+      </section>
+
+      <a class="sheet-link-card" href="${FOLLOWUP_SHEET_URL}" target="_blank">
+        <div class="sheet-link-left">
+          <span class="sheet-icon-badge">${ICONS.sheet}</span>
+          <div class="sheet-link-text">
+            <span class="sheet-link-title">Retrurn - Followup Sheet</span>
+            <span class="sheet-link-sub">Open integrated Google Sheets tracker</span>
+          </div>
+        </div>
+        <span class="sheet-link-ext">${ICONS.externalLink}</span>
+      </a>
     `;
   }
 
@@ -1526,10 +1649,10 @@ class SidebarController {
 
     return `
       ${this.renderBanner()}
-      <div class="card">
+      <section class="card">
         <div class="card-header">
-          <span class="section-label">${ICONS.settings}<span>Backend & Connection</span></span>
-          <span class="status-tag ${h?.ok ? "ok" : "warn"}">${h?.ok ? "Connected" : "Offline"}</span>
+          <span class="section-label">${ICONS.settings}<span>Connection & Backend</span></span>
+          <span class="status-tag ${h?.ok ? "ok" : "danger"}">${h?.ok ? "Connected" : "Offline"}</span>
         </div>
         <label class="field-label">
           <span>Backend URL</span>
@@ -1537,7 +1660,12 @@ class SidebarController {
         </label>
         <label class="field-label">
           <span>API Secret <span class="field-hint">(optional)</span></span>
-          <input id="cfg-secret" type="password" value="${escapeHtml(this.apiSecret)}" placeholder="Leave blank if unset" />
+          <div class="input-with-addon">
+            <input id="cfg-secret" type="${this.showApiSecret ? "text" : "password"}" value="${escapeHtml(this.apiSecret)}" placeholder="Leave blank if unset" />
+            <button type="button" class="input-addon-btn" id="btn-toggle-secret" aria-label="${this.showApiSecret ? "Hide API secret" : "Show API secret"}" title="${this.showApiSecret ? "Hide secret" : "Show secret"}">
+              ${this.showApiSecret ? ICONS.eyeOff : ICONS.eye}
+            </button>
+          </div>
         </label>
         <label class="field-label">
           <span>Default Zendesk CC</span>
@@ -1566,7 +1694,7 @@ class SidebarController {
                 </div>
                 <div class="settings-kv">
                   <span class="delivery-label">Email Provider</span>
-                  <span class="settings-kv-val mono">${escapeHtml(h.emailProvider.toUpperCase())}</span>
+                  <span class="settings-kv-val mono">${escapeHtml(formatEmailProvider(h.emailProvider))}</span>
                 </div>
                 <div class="settings-kv">
                   <span class="delivery-label">Sender Name</span>
@@ -1575,65 +1703,63 @@ class SidebarController {
               </div>`
             : ""
         }
-      </div>
+      </section>
 
-      <div class="card">
+      <section class="card">
         <div class="card-header">
-          <span class="section-label">${ICONS.sparkles}<span>Sidebar Preferences</span></span>
+          <span class="section-label">${ICONS.sliders}<span>Appearance & Preferences</span></span>
+        </div>
+        <div class="segmented-control" role="radiogroup" aria-label="Theme">
+          <button type="button" class="seg-btn${this.theme === "light" ? " active" : ""}" data-theme-choice="light" role="radio" aria-checked="${this.theme === "light"}">
+            ${ICONS.sun}<span>Light</span>
+          </button>
+          <button type="button" class="seg-btn${this.theme === "dark" ? " active" : ""}" data-theme-choice="dark" role="radio" aria-checked="${this.theme === "dark"}">
+            ${ICONS.moon}<span>Dark</span>
+          </button>
         </div>
         <div class="pref-list">
-          <label class="cc-toggle">
-            <input type="checkbox" id="cfg-include-cc" ${this.includeCc ? "checked" : ""} />
-            <span>Auto-include Zendesk CC when inserting drafts</span>
-          </label>
-          <label class="cc-toggle">
-            <input type="checkbox" id="cfg-exp-live" ${this.expandLiveProgressDefault ? "checked" : ""} />
-            <span>Expand Live Progress by default</span>
-          </label>
-          <label class="cc-toggle">
-            <input type="checkbox" id="cfg-exp-delivery" ${this.expandDeliveryDefault ? "checked" : ""} />
-            <span>Expand Delivery Information by default</span>
-          </label>
-          <label class="cc-toggle">
-            <input type="checkbox" id="cfg-exp-draft" ${this.expandDraftEmailDefault ? "checked" : ""} />
-            <span>Expand Draft Email card by default</span>
-          </label>
+          ${this.renderSwitchRow("cfg-include-cc", this.includeCc, "Auto-include Zendesk CC when inserting drafts")}
+          ${this.renderSwitchRow("cfg-exp-live", this.expandLiveProgressDefault, "Expand Live Progress by default")}
+          ${this.renderSwitchRow("cfg-exp-delivery", this.expandDeliveryDefault, "Expand Delivery Information by default")}
+          ${this.renderSwitchRow("cfg-exp-draft", this.expandDraftEmailDefault, "Expand Draft Email card by default")}
         </div>
-      </div>
+      </section>
 
       ${
         warehouseRows.length > 0
-          ? `<div class="card">
+          ? `<section class="card">
               <div class="card-header">
-                <span class="section-label">${ICONS.truck}<span>Warehouse Email Routing</span></span>
+                <span class="section-label">${ICONS.truck}<span>Warehouse Routing Directory</span></span>
                 <span class="pill pill-muted">Click to copy</span>
               </div>
               <div class="wh-list">
                 ${warehouseRows
-                  .map(
-                    (r) => `
-                  <button type="button" class="wh-row" data-copy-emails="${escapeHtml(r.emails)}" data-copy-label="${escapeHtml(r.label)}" title="Copy ${escapeHtml(r.emails)}">
+                  .map((r) => {
+                    const isCopied = this.copiedWarehouseLabel === r.label;
+                    return `
+                  <button type="button" class="wh-row${isCopied ? " copied" : ""}" data-copy-emails="${escapeHtml(r.emails)}" data-copy-label="${escapeHtml(r.label)}" title="Copy ${escapeHtml(r.emails)}">
                     <div class="wh-row-top">
                       <span class="wh-row-title">${escapeHtml(r.label)}</span>
-                      <span class="wh-copy-icon">${ICONS.copy}</span>
+                      <span class="wh-copy-badge">${isCopied ? `${ICONS.check}<span>Copied</span>` : ICONS.copy}</span>
                     </div>
                     <div class="wh-row-emails mono">${escapeHtml(r.emails)}</div>
                     ${r.note ? `<div class="wh-row-note">${escapeHtml(r.note)}</div>` : ""}
                   </button>
-                `,
-                  )
+                `;
+                  })
                   .join("")}
               </div>
-            </div>`
+            </section>`
           : ""
       }
 
-      <div class="card">
+      <section class="card">
         <div class="card-header">
-          <span class="section-label">${ICONS.externalLink}<span>Quick Links & Tools</span></span>
+          <span class="section-label">${ICONS.externalLink}<span>Quick Links & Diagnostics</span></span>
         </div>
         <div class="link-chips">
           <a class="link-chip" href="https://www.notion.so/427b6b40183381e19a51f9fcdffae90d" target="_blank">${ICONS.fileText}<span>Notion HQ</span>${ICONS.externalLink}</a>
+          <a class="link-chip" href="${FOLLOWUP_SHEET_URL}" target="_blank">${ICONS.sheet}<span>Retrurn - Followup</span>${ICONS.externalLink}</a>
           <a class="link-chip" href="https://mail.google.com/mail/u/0/#drafts" target="_blank">${ICONS.mail}<span>Gmail Drafts</span>${ICONS.externalLink}</a>
           <a class="link-chip" href="https://admin.shopify.com/store/${escapeHtml(shopSlug)}" target="_blank">${ICONS.package}<span>Shopify Admin</span>${ICONS.externalLink}</a>
           <button type="button" class="link-chip" id="btn-settings-axiom">${ICONS.terminal}<span>Axiom ERP</span></button>
@@ -1649,22 +1775,60 @@ class SidebarController {
             <span>Capture DOM</span>
           </button>
         </div>
-      </div>
+      </section>
     `;
   }
 
-  private renderConnectionPill(): string {
+  private getHealthSummary(): {
+    readyCount: number;
+    dots: boolean[];
+    isExpanded: boolean;
+  } {
     if (!this.health) {
-      return `<span class="conn-pill offline"><span class="status-dot"></span><span>Offline</span></span>`;
+      return {
+        readyCount: 0,
+        dots: [false, false, false, false],
+        isExpanded: this.healthExpanded ?? true,
+      };
     }
-    const readyCount = [
+    const dots = [
       this.health.nvidiaConfigured,
       this.health.shopifyConfigured,
       this.health.notionConfigured,
       this.health.emailConfigured,
-    ].filter(Boolean).length;
-    const cls = readyCount === 4 ? "ok" : "partial";
-    return `<span class="conn-pill ${cls} tabular"><span class="status-dot"></span><span>${readyCount}/4 Ready</span></span>`;
+    ];
+    const readyCount = dots.filter(Boolean).length;
+    const autoExpand = readyCount < 4;
+    return {
+      readyCount,
+      dots,
+      isExpanded: this.healthExpanded ?? autoExpand,
+    };
+  }
+
+  private renderStatusPill(readyCount: number, dots: boolean[], isExpanded: boolean): string {
+    const stateCls = !this.health
+      ? "offline"
+      : readyCount === 4
+        ? "ok"
+        : "partial";
+    const label = !this.health ? "Offline" : `${readyCount}/4`;
+    const ledHtml = dots
+      .map((ok) => `<span class="led-dot ${ok ? "ok" : "miss"}"></span>`)
+      .join("");
+    return `
+      <button
+        type="button"
+        class="status-pill ${stateCls}${isExpanded ? " is-expanded" : ""}"
+        id="btn-toggle-health"
+        aria-expanded="${isExpanded}"
+        title="Toggle integration status details"
+      >
+        <span class="led-group">${ledHtml}</span>
+        <span class="mono">${label}</span>
+        <span class="status-pill-chevron">${ICONS.chevronDown}</span>
+      </button>
+    `;
   }
 
   private render() {
@@ -1676,33 +1840,54 @@ class SidebarController {
           ? this.renderOpsView()
           : this.renderSettingsView();
 
+    const { readyCount, dots, isExpanded } = this.getHealthSummary();
+
     this.root.innerHTML = `
       <header class="topbar">
         <div class="brand-row">
           <div class="brand">
-            <span class="brand-icon">${ICONS.headset}</span>
-            <span class="brand-title">ExpressSupports AI</span>
+            <span class="brand-emblem">${ICONS.brandMark}</span>
+            <span class="brand-title">ExpressSupports</span>
           </div>
           <div class="brand-actions">
-            ${this.renderConnectionPill()}
-            <button class="icon-btn" id="btn-refresh" title="Refresh status and ticket" aria-label="Refresh status and ticket">
+            ${this.renderStatusPill(readyCount, dots, isExpanded)}
+            <button
+              type="button"
+              class="icon-btn"
+              id="btn-toggle-theme"
+              title="Switch to ${this.theme === "light" ? "Dark" : "Light"} mode"
+              aria-label="Switch to ${this.theme === "light" ? "Dark" : "Light"} mode"
+            >
+              ${this.theme === "light" ? ICONS.moon : ICONS.sun}
+            </button>
+            <button
+              type="button"
+              class="icon-btn"
+              id="btn-refresh"
+              title="Refresh status and ticket"
+              aria-label="Refresh status and ticket"
+            >
               ${ICONS.refresh}
             </button>
           </div>
         </div>
 
-        <div class="health-strip">
-          ${
-            this.health
-              ? `<div class="health-items">
-                  ${this.renderHealthChip("AI", this.health.nvidiaConfigured)}
-                  ${this.renderHealthChip("Shopify", this.health.shopifyConfigured)}
-                  ${this.renderHealthChip("Notion", this.health.notionConfigured)}
-                  ${this.renderHealthChip(this.health.emailProvider.toUpperCase(), this.health.emailConfigured)}
-                </div>`
-              : `<span class="health-offline">${ICONS.xCircle}<span>Backend offline (${escapeHtml(this.healthError || "Start server")})</span></span>`
-          }
-        </div>
+        ${
+          isExpanded
+            ? `<div class="health-drawer">
+                ${
+                  this.health
+                    ? `<div class="health-grid">
+                        ${this.renderHealthChip("AI", this.health.nvidiaConfigured)}
+                        ${this.renderHealthChip("Shopify", this.health.shopifyConfigured)}
+                        ${this.renderHealthChip("Notion", this.health.notionConfigured)}
+                        ${this.renderHealthChip(formatEmailProvider(this.health.emailProvider), this.health.emailConfigured)}
+                      </div>`
+                    : `<div class="health-offline">${ICONS.xCircle}<span>Backend offline (${escapeHtml(this.healthError || "Check server")})</span></div>`
+                }
+              </div>`
+            : ""
+        }
 
         <nav class="tabs" role="tablist">
           <button class="tab-btn ${this.activeView === "ticket" ? "active" : ""}" data-tab="ticket" role="tab" aria-selected="${this.activeView === "ticket"}">
@@ -1725,13 +1910,41 @@ class SidebarController {
     this.root.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
         this.syncDraftFromDom();
+        this.syncSettingsFromDom();
         this.activeView = btn.dataset.tab as ActiveTabView;
         this.render();
       });
     });
 
+    document.getElementById("btn-toggle-health")?.addEventListener("click", () => {
+      this.syncDraftFromDom();
+      this.syncSettingsFromDom();
+      this.healthExpanded = !isExpanded;
+      this.render();
+    });
+
+    document.getElementById("btn-toggle-theme")?.addEventListener("click", () => {
+      void this.setTheme(this.theme === "light" ? "dark" : "light");
+    });
+
+    this.root
+      .querySelectorAll<HTMLButtonElement>("[data-theme-choice]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const choice = btn.dataset.themeChoice === "dark" ? "dark" : "light";
+          void this.setTheme(choice);
+        });
+      });
+
+    document.getElementById("btn-toggle-secret")?.addEventListener("click", () => {
+      this.syncSettingsFromDom();
+      this.showApiSecret = !this.showApiSecret;
+      this.render();
+    });
+
     document.getElementById("btn-refresh")?.addEventListener("click", () => {
       this.syncDraftFromDom();
+      this.syncSettingsFromDom();
       void Promise.all([this.refreshHealthAndMetrics(), this.refreshActiveTicket()]);
     });
     document.getElementById("btn-dismiss-banner")?.addEventListener("click", () => {
@@ -1781,8 +1994,13 @@ class SidebarController {
       this.includeCc = (e.target as HTMLInputElement).checked;
     });
     document.getElementById("draft-reply")?.addEventListener("input", (e) => {
+      const value = (e.target as HTMLTextAreaElement).value;
+      const counterEl = document.getElementById("draft-counter");
+      if (counterEl) {
+        counterEl.textContent = formatDraftCount(value);
+      }
       if (this.analysis) {
-        this.analysis.suggestedReply = (e.target as HTMLTextAreaElement).value;
+        this.analysis.suggestedReply = value;
         void this.persistTabStates();
       }
     });
@@ -1803,7 +2021,19 @@ class SidebarController {
           const label = btn.dataset.copyLabel || "Emails";
           if (!emails) return;
           void navigator.clipboard.writeText(emails).catch(() => undefined);
-          this.banner = { kind: "success", text: `Copied ${label}: ${emails}` };
+          this.copiedWarehouseLabel = label;
+          if (this.whCopyResetTimer !== null) {
+            window.clearTimeout(this.whCopyResetTimer);
+          }
+          this.whCopyResetTimer = window.setTimeout(() => {
+            this.copiedWarehouseLabel = null;
+            this.whCopyResetTimer = null;
+            if (this.activeView === "settings") {
+              this.syncSettingsFromDom();
+              this.render();
+            }
+          }, 1800);
+          this.syncSettingsFromDom();
           this.render();
         });
       });
