@@ -1,6 +1,6 @@
 import type { ShopifyOrderSummary } from "@express-supports/shared";
 import type { WorkerRuntimeConfig } from "../config.js";
-import type { D1SupportStore, StoredShopifySession } from "../db/d1Store.js";
+import type { NeonSupportStore, StoredShopifySession } from "../db/neonStore.js";
 
 const SHOPIFY_CLI_CLIENT_ID = "7e9cb568cfd431c538f36d1ad3f2b4f6";
 const EXPIRY_MARGIN_MS = 4 * 60 * 1000;
@@ -152,7 +152,7 @@ interface GraphQlOrdersResponse {
 export class WorkerShopifyService {
   constructor(
     private readonly cfg: WorkerRuntimeConfig,
-    private readonly store: D1SupportStore,
+    private readonly store: NeonSupportStore,
   ) {}
 
   isConfigured(): boolean {

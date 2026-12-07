@@ -1,4 +1,8 @@
 import { connect } from "cloudflare:sockets";
+import {
+  parseAttachmentDataUrl,
+  type EmailAttachment,
+} from "@express-supports/shared";
 import type { WorkerRuntimeConfig } from "../config.js";
 
 export interface InboundEmail {
@@ -14,6 +18,7 @@ export interface OutboundEmailInput {
   cc?: string | string[];
   subject: string;
   text: string;
+  attachments?: EmailAttachment[];
 }
 
 export interface EmailDraftResult {
@@ -162,6 +167,10 @@ export class WorkerEmailService {
       : this.hasGmailAppPassword() || this.hasGmailOAuth();
   }
 
+  private wrapBase64(b64: string): string {
+    return b64.replace(/(.{76})/g, "$1\r\n");
+  }
+
   private buildRawMime(input: OutboundEmailInput): {
     mime: string;
     from: string;
@@ -173,17 +182,58 @@ export class WorkerEmailService {
     if (toList.length === 0) {
       throw new Error("At least one recipient is required in 'to'.");
     }
-    const lines = [
+
+    const parsedAttachments = (input.attachments ?? [])
+      .map(parseAttachmentDataUrl)
+      .filter((a): a is NonNullable<typeof a> => a !== null);
+
+    const headers = [
       `From: ${from}`,
       `To: ${toList.join(", ")}`,
       ...(ccList.length > 0 ? [`Cc: ${ccList.join(", ")}`] : []),
       `Subject: ${input.subject}`,
       `Date: ${new Date().toUTCString()}`,
       "MIME-Version: 1.0",
-      "Content-Type: text/plain; charset=UTF-8",
-      "",
-      input.text,
     ];
+
+    if (parsedAttachments.length === 0) {
+      return {
+        mime: [
+          ...headers,
+          "Content-Type: text/plain; charset=UTF-8",
+          "Content-Transfer-Encoding: base64",
+          "",
+          this.wrapBase64(utf8ToBase64(input.text)),
+        ].join("\r\n"),
+        from,
+        recipients: [...toList, ...ccList],
+      };
+    }
+
+    const boundary = `es_mime_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    const lines: string[] = [
+      ...headers,
+      `Content-Type: multipart/mixed; boundary="${boundary}"`,
+      "",
+      `--${boundary}`,
+      "Content-Type: text/plain; charset=UTF-8",
+      "Content-Transfer-Encoding: base64",
+      "",
+      this.wrapBase64(utf8ToBase64(input.text)),
+    ];
+
+    for (const att of parsedAttachments) {
+      lines.push(
+        `--${boundary}`,
+        `Content-Type: ${att.mimeType}; name="${att.filename}"`,
+        `Content-Disposition: attachment; filename="${att.filename}"`,
+        "Content-Transfer-Encoding: base64",
+        "",
+        this.wrapBase64(att.base64),
+      );
+    }
+    lines.push(`--${boundary}--`, "");
+
     return {
       mime: lines.join("\r\n"),
       from,

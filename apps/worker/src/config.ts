@@ -1,6 +1,7 @@
 import type { IssueCategory, ShopifyOrderSummary } from "@express-supports/shared";
 
 export interface WorkerRuntimeConfig {
+  databaseUrl: string;
   apiSecret: string;
   nvidiaApiKey: string;
   nvidiaBaseUrl: string;
@@ -21,6 +22,9 @@ export interface WorkerRuntimeConfig {
   notionProductAnalyticsDbId: string;
   notionAnalysisHistoryDbId: string;
   notionReportPageId: string;
+  googleSheetsId: string;
+  googleSheetsTab: string;
+  googleSheetsRefreshToken: string;
   emailProvider: "gmail" | "outlook";
   warehouseEmail: string[];
   warehouseCcEmails: string[];
@@ -58,6 +62,7 @@ function str(bag: Record<string, unknown>, key: string, fallback = ""): string {
 export function getWorkerConfig(env: Env): WorkerRuntimeConfig {
   const bag = env as unknown as Record<string, unknown>;
   return {
+    databaseUrl: str(bag, "DATABASE_URL"),
     apiSecret: str(bag, "API_SECRET"),
     nvidiaApiKey: str(bag, "NVIDIA_API_KEY"),
     nvidiaBaseUrl: str(bag, "NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"),
@@ -82,6 +87,13 @@ export function getWorkerConfig(env: Env): WorkerRuntimeConfig {
     notionProductAnalyticsDbId: str(bag, "NOTION_PRODUCT_ANALYTICS_DB_ID", "428b6b4018338103ad1bd0090c72e626"),
     notionAnalysisHistoryDbId: str(bag, "NOTION_ANALYSIS_HISTORY_DB_ID", "428b6b40183381de946fd5260d173d8c"),
     notionReportPageId: str(bag, "NOTION_REPORT_PAGE_ID", "428b6b40183381b59bfbd7f2d936d767"),
+    googleSheetsId: str(
+      bag,
+      "GOOGLE_SHEETS_SPREADSHEET_ID",
+      "1a9-5g2-1o4PpANe3kI_0DWSOY85yxvE7Gvq9slC5ZLw",
+    ),
+    googleSheetsTab: str(bag, "GOOGLE_SHEETS_TAB", "Sheet1"),
+    googleSheetsRefreshToken: str(bag, "GOOGLE_SHEETS_REFRESH_TOKEN"),
     emailProvider: str(bag, "EMAIL_PROVIDER", "gmail") === "outlook" ? "outlook" : "gmail",
     warehouseEmail: parseEmailList(str(bag, "WAREHOUSE_EMAIL", "jaguirre@clwgroupinc.com,forozco@clwgroupinc.com")),
     warehouseCcEmails: parseEmailList(str(bag, "WAREHOUSE_CC_EMAILS", "mrosenberg@hawkeandco.com,NRosenberg@hawkeandco.com,acruz@hawkeandco.com")),
@@ -219,11 +231,10 @@ Current Date: ${new Date().toISOString().slice(0, 10)}
 
 Official Return, Refund, Exchange & Shipping Policies (https://hawkeandco.com/pages/return-policy):
 - Return Window: Accepted within 15 days of delivery date. Items must be unused with original packaging and tags attached.
-- Pre-Return Verification & Warehouse Address:
-  - Ask customer for clear photos of the jacket and tag/inside label before shipping.
-  - Approved return warehouse address:
+- Photo Policy (STRICT): Do NOT ask for photos for normal returns, size exchanges, or delivery inquiries. ONLY ask for photos if the item arrived damaged/defective or is the wrong item / wrong color (if photos are not already attached).
+- Approved Return Warehouse Address:
     ${cfg.returnWarehouseAddress}
-  - Ask customer for return tracking number once shipped.
+  - Ask customer for the return tracking number once shipped.
 - Non-Defective Returns: Customer covers return shipping unless damaged/incorrect. Original shipping non-refundable.
 - Refund Processing: 5–10 business days to original payment method after warehouse inspection.
 - Exchanges: Place a new order using 10% discount code ${cfg.exchangePromoCode}; original order refunded once return inspected.

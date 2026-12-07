@@ -326,8 +326,12 @@ Decision rules:
      - priority: "High" | "Medium" | "Low"
 3. "needs_review": Order not found, ambiguous request, or complex refund/chargeback/privacy request.
 4. IMAGES: Inspect every attached image carefully and reflect findings in "summary", "issue.reason", and "suggestedReply".
-5. REPLY & EMAIL LENGTH + FORMATTING (MANDATORY):
-   - Keep BOTH "suggestedReply" and "draftEmail.body" SHORT, ACCURATE, and TARGETED — 2–4 concise sentences max (40–85 words). No bullet walls or filler.
+5. HUMANIZED ENGLISH, ACCURACY & FORMATTING (MANDATORY):
+   - Write like a real, helpful support teammate — natural, warm, clear, and direct.
+   - NEVER use robotic AI phrases ("Rest assured", "I understand your frustration", "I apologize for any inconvenience caused", "Please note that", "Thank you for your patience and understanding", "Kindly be advised", "Feel free to reach out").
+   - ACCURACY FIRST: State ONLY verified facts directly from the ticket or Shopify order (order #, tracking #, carrier status, stock, refund status). Never guess or invent details.
+   - PHOTO RULE (STRICT): NEVER ask for photos unless the product is damaged/defective or the wrong item/wrong color.
+   - Keep BOTH "suggestedReply" and "draftEmail.body" SHORT and TARGETED — 2–4 concise sentences max (40–85 words). No bullet walls or filler.
    - OUT-OF-STOCK RULE (MANDATORY): Check each ordered line item's "stock.available" at "${this.cfg.shopifyStockLocation}". Whenever available === 0, explicitly mention that the item/SKU is out of stock (0 available at ${this.cfg.shopifyStockLocation}) in "draftEmail.body", "summary", and "todos" — never promise an immediate reshipment of an out-of-stock item.
    - Customer replies end on new lines with:
 Best regards,

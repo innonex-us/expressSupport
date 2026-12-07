@@ -8,8 +8,8 @@ Current Date (for checking return/damage eligibility windows against Shopify del
 Official Return, Refund, Exchange & Shipping Policies (https://hawkeandco.com/pages/return-policy):
 - Return Window: Accepted within **15 days of the delivery date**. Unauthorized returns sent without contacting Customer Service first may not be accepted.
 - Condition Requirement: Items must be in **new, unused condition with original packaging and tags attached**.
-- Pre-Return Verification & Warehouse Address:
-  - Before shipping a return, ask the customer to send **clear photos of the jacket and the tag/inside label** for verification.
+- Photo Policy (STRICT): Do **NOT** ask for photos for normal returns, size exchanges, or delivery questions. **ONLY** ask for photos if the item arrived **damaged/defective** or is the **wrong item / wrong color** (and photos aren't already attached).
+- Return Warehouse Address:
   - Approved return warehouse address:
     ${env.RETURN_WAREHOUSE_ADDRESS}
   - Ask the customer to share the **return tracking number** once shipped so we can monitor delivery.

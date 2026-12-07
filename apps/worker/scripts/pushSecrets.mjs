@@ -46,6 +46,7 @@ for (const candidate of shopifyStoreConfigCandidates) {
 }
 
 const SECRET_KEYS = [
+  "DATABASE_URL",
   "API_SECRET",
   "NVIDIA_API_KEY",
   "NOTION_TOKEN",
@@ -56,6 +57,7 @@ const SECRET_KEYS = [
   "GMAIL_CLIENT_ID",
   "GMAIL_CLIENT_SECRET",
   "GMAIL_REFRESH_TOKEN",
+  "GOOGLE_SHEETS_REFRESH_TOKEN",
   "OUTLOOK_CLIENT_ID",
   "OUTLOOK_CLIENT_SECRET",
   "OUTLOOK_REFRESH_TOKEN",

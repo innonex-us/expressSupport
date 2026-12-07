@@ -5,7 +5,7 @@ import type {
   TicketIssueDetails,
 } from "@express-supports/shared";
 import type { WorkerRuntimeConfig } from "../config.js";
-import type { ProductAnalyticsRow } from "../db/d1Store.js";
+import type { ProductAnalyticsRow } from "../db/neonStore.js";
 
 function richText(content: string) {
   return [{ text: { content: content.slice(0, 1900) } }];

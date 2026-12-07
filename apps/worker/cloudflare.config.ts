@@ -46,10 +46,8 @@ export default defineConfig({
 			AGENT_SIGN_OFF: bindings.text("Customer Support Team"),
 			EXCHANGE_PROMO_CODE: bindings.text("NATHAN10"),
 			RETURN_WAREHOUSE_ADDRESS: bindings.text("CAPITAL LOGISTICS & WAREHOUSING\n3751 Seville Ave\nVernon, CA 90058"),
-			DB: bindings.d1({
-				name: "express-supports-db",
-				id: "20e83e59-79d9-410d-b992-27c26791ed9c",
-			}),
+			GOOGLE_SHEETS_SPREADSHEET_ID: bindings.text("1a9-5g2-1o4PpANe3kI_0DWSOY85yxvE7Gvq9slC5ZLw"),
+			GOOGLE_SHEETS_TAB: bindings.text("Sheet1"),
 		},
 	},
 });

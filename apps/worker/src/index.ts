@@ -271,7 +271,79 @@ app.get("/api/shopify/callback", async (c) => {
     `<!doctype html><html><body style="font-family:system-ui;padding:32px;max-width:640px;margin:auto">
       <h2>✅ Shopify App Connected: ${cfg.brandName}</h2>
       <p>Store: <code>${shop}</code></p>
-      <p>Permanent Admin API token saved to Cloudflare D1.</p>
+      <p>Permanent Admin API token saved to NeonDB.</p>
+      <p>Granted scopes: <code>${json.scope ?? ""}</code></p>
+      <p>You can close this tab and use ExpressSupports AI now.</p>
+    </body></html>`,
+  );
+});
+
+app.get("/api/google/auth", (c) => {
+  const cfg = getWorkerConfig(c.env);
+  if (!cfg.gmailClientId || !cfg.gmailClientSecret) {
+    return c.text("GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET are not configured.", 500);
+  }
+  const url = new URL(c.req.url);
+  const redirectUri = `${url.origin}/api/google/callback`;
+  const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  authUrl.searchParams.set("client_id", cfg.gmailClientId);
+  authUrl.searchParams.set("redirect_uri", redirectUri);
+  authUrl.searchParams.set("response_type", "code");
+  authUrl.searchParams.set(
+    "scope",
+    "https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/gmail.send",
+  );
+  authUrl.searchParams.set("access_type", "offline");
+  authUrl.searchParams.set("prompt", "consent");
+  return c.redirect(authUrl.toString());
+});
+
+app.get("/api/google/callback", async (c) => {
+  const cfg = getWorkerConfig(c.env);
+  const code = c.req.query("code");
+  if (!code) {
+    return c.text("Missing OAuth code from Google.", 400);
+  }
+  if (!cfg.gmailClientId || !cfg.gmailClientSecret) {
+    return c.text("GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET are not configured.", 500);
+  }
+  const url = new URL(c.req.url);
+  const redirectUri = `${url.origin}/api/google/callback`;
+  const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      code,
+      client_id: cfg.gmailClientId,
+      client_secret: cfg.gmailClientSecret,
+      redirect_uri: redirectUri,
+      grant_type: "authorization_code",
+    }),
+  });
+  if (!tokenRes.ok) {
+    return c.text(
+      `Google OAuth token exchange failed (${tokenRes.status}): ${await tokenRes.text()}`,
+      502,
+    );
+  }
+  const json = (await tokenRes.json()) as {
+    refresh_token?: string;
+    access_token?: string;
+    scope?: string;
+  };
+  if (!json.refresh_token) {
+    return c.text(
+      "Google did not return a refresh_token. Revoke app access in your Google Account and retry /api/google/auth.",
+      502,
+    );
+  }
+  const workflow = new WorkerSupportWorkflow(c.env);
+  await workflow.store.saveKvState("google_sheets_refresh_token", json.refresh_token);
+
+  return c.html(
+    `<!doctype html><html><body style="font-family:system-ui;padding:32px;max-width:640px;margin:auto">
+      <h2>✅ Google Sheets &amp; Gmail Connected</h2>
+      <p>Refresh token saved to NeonDB.</p>
       <p>Granted scopes: <code>${json.scope ?? ""}</code></p>
       <p>You can close this tab and use ExpressSupports AI now.</p>
     </body></html>`,

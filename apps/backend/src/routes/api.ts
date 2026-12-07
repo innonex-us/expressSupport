@@ -212,6 +212,81 @@ export function registerApiRoutes(
     );
   });
 
+  app.get("/api/google/auth", async (request, reply) => {
+    if (!env.GMAIL_CLIENT_ID || !env.GMAIL_CLIENT_SECRET) {
+      return reply
+        .code(500)
+        .type("text/plain")
+        .send("GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET not configured.");
+    }
+    const proto = request.headers["x-forwarded-proto"] || "http";
+    const host = request.headers.host || `127.0.0.1:${env.PORT}`;
+    const redirectUri = `${proto}://${host}/api/google/callback`;
+    const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+    authUrl.searchParams.set("client_id", env.GMAIL_CLIENT_ID);
+    authUrl.searchParams.set("redirect_uri", redirectUri);
+    authUrl.searchParams.set("response_type", "code");
+    authUrl.searchParams.set(
+      "scope",
+      "https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/gmail.send",
+    );
+    authUrl.searchParams.set("access_type", "offline");
+    authUrl.searchParams.set("prompt", "consent");
+    return reply.redirect(authUrl.toString());
+  });
+
+  app.get("/api/google/callback", async (request, reply) => {
+    const query = request.query as { code?: string };
+    const code = query.code;
+    if (!code) {
+      return reply.code(400).type("text/plain").send("Missing OAuth code.");
+    }
+    if (!env.GMAIL_CLIENT_ID || !env.GMAIL_CLIENT_SECRET) {
+      return reply
+        .code(500)
+        .type("text/plain")
+        .send("GMAIL_CLIENT_ID / GMAIL_CLIENT_SECRET not configured.");
+    }
+    const proto = request.headers["x-forwarded-proto"] || "http";
+    const host = request.headers.host || `127.0.0.1:${env.PORT}`;
+    const redirectUri = `${proto}://${host}/api/google/callback`;
+    const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code,
+        client_id: env.GMAIL_CLIENT_ID,
+        client_secret: env.GMAIL_CLIENT_SECRET,
+        redirect_uri: redirectUri,
+        grant_type: "authorization_code",
+      }),
+    });
+    if (!tokenRes.ok) {
+      return reply
+        .code(502)
+        .type("text/plain")
+        .send(`Google OAuth failed (${tokenRes.status}): ${await tokenRes.text()}`);
+    }
+    const json = (await tokenRes.json()) as {
+      refresh_token?: string;
+      scope?: string;
+    };
+    if (!json.refresh_token) {
+      return reply
+        .code(502)
+        .type("text/plain")
+        .send("No refresh_token returned by Google.");
+    }
+    await workflow.store.saveKvState("google_sheets_refresh_token", json.refresh_token);
+    return reply.type("text/html").send(
+      `<!doctype html><html><body style="font-family:system-ui;padding:32px;max-width:640px;margin:auto">
+        <h2>Google Sheets &amp; Gmail Connected</h2>
+        <p>Refresh token saved to Postgres.</p>
+        <p>Granted scopes: <code>${json.scope ?? ""}</code></p>
+      </body></html>`,
+    );
+  });
+
   // Neon Postgres
   app.get("/api/neon/postgres/ping", async () => {
     return workflow.store.ping();

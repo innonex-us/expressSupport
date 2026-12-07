@@ -1,11 +1,12 @@
-import type {
-  AnalyzeStepId,
-  AnalyzeStreamEvent,
-  DailyMetrics,
-  ExecuteTicketAction,
-  ExecuteTicketActionResponse,
-  TicketAnalysisResult,
-  ZendeskTicketPayload,
+import {
+  dataUrlsToEmailAttachments,
+  type AnalyzeStepId,
+  type AnalyzeStreamEvent,
+  type DailyMetrics,
+  type ExecuteTicketAction,
+  type ExecuteTicketActionResponse,
+  type TicketAnalysisResult,
+  type ZendeskTicketPayload,
 } from "@express-supports/shared";
 import { ICONS } from "./icons.js";
 
@@ -453,6 +454,11 @@ class SidebarController {
     this.banner = { kind: "info", text: "Executing action..." };
     this.render();
 
+    const attachments = dataUrlsToEmailAttachments(
+      this.activeTicket?.images ?? [],
+      `ticket-${this.analysis.ticketId}`,
+    );
+
     const payload: ExecuteTicketAction = {
       ticketId: this.analysis.ticketId,
       action,
@@ -460,6 +466,7 @@ class SidebarController {
       customerEmail: this.analysis.extractedCustomerEmail,
       issue: this.analysis.issue ?? undefined,
       warehouseNotes: this.analysis.summary,
+      ...(attachments.length > 0 ? { attachments } : {}),
     };
 
     try {
@@ -674,6 +681,11 @@ class SidebarController {
     this.banner = { kind: "info", text: "Creating email draft..." };
     this.render();
 
+    const attachments = dataUrlsToEmailAttachments(
+      this.activeTicket?.images ?? [],
+      `ticket-${this.analysis?.ticketId || "image"}`,
+    );
+
     try {
       const res = await sendBg<{
         provider: string;
@@ -686,6 +698,7 @@ class SidebarController {
           ...(draft.cc ? { cc: draft.cc } : {}),
           subject,
           text,
+          ...(attachments.length > 0 ? { attachments } : {}),
         },
       });
       if (this.analysis) {

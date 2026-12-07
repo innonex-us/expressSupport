@@ -58,6 +58,12 @@ const EnvSchema = z.object({
     .string()
     .default("428b6b40183381b59bfbd7f2d936d767"),
 
+  GOOGLE_SHEETS_SPREADSHEET_ID: z
+    .string()
+    .default("1a9-5g2-1o4PpANe3kI_0DWSOY85yxvE7Gvq9slC5ZLw"),
+  GOOGLE_SHEETS_TAB: z.string().default("Sheet1"),
+  GOOGLE_SHEETS_REFRESH_TOKEN: z.string().optional().default(""),
+
   EMAIL_PROVIDER: z.enum(["gmail", "outlook"]).default("gmail"),
   WAREHOUSE_EMAIL: z
     .string()

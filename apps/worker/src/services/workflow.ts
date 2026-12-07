@@ -1,21 +1,28 @@
-import type {
-  AnalyzeProgressEvent,
-  CreateEmailDraftInput,
-  DailyMetrics,
-  DraftEmail,
-  ExecuteTicketAction,
-  ExecuteTicketActionResponse,
-  TicketAnalysisResult,
-  ZendeskTicketPayload,
+import {
+  dataUrlsToEmailAttachments,
+  type AnalyzeProgressEvent,
+  type CreateEmailDraftInput,
+  type DailyMetrics,
+  type DraftEmail,
+  type ExecuteTicketAction,
+  type ExecuteTicketActionResponse,
+  type TicketAnalysisResult,
+  type ZendeskTicketPayload,
 } from "@express-supports/shared";
 import {
   getWorkerConfig,
   resolveWarehouseRouting,
   type WorkerRuntimeConfig,
 } from "../config.js";
-import { D1SupportStore } from "../db/d1Store.js";
+import { NeonSupportStore } from "../db/neonStore.js";
 import { WorkerAiService } from "./ai.js";
 import { WorkerEmailService } from "./email.js";
+import {
+  extractTrackingString,
+  formatIssueCell,
+  mapTriageToSheetStatus,
+  WorkerGoogleSheetsService,
+} from "./googleSheets.js";
 import {
   WorkerNotionService,
   type FollowupOption,
@@ -25,19 +32,21 @@ import { WorkerShopifyService } from "./shopify.js";
 
 export class WorkerSupportWorkflow {
   readonly cfg: WorkerRuntimeConfig;
-  readonly store: D1SupportStore;
+  readonly store: NeonSupportStore;
   readonly ai: WorkerAiService;
   readonly shopify: WorkerShopifyService;
   readonly notion: WorkerNotionService;
   readonly email: WorkerEmailService;
+  readonly sheets: WorkerGoogleSheetsService;
 
   constructor(env: Env) {
     this.cfg = getWorkerConfig(env);
-    this.store = new D1SupportStore(env.DB);
+    this.store = new NeonSupportStore(this.cfg.databaseUrl);
     this.ai = new WorkerAiService(this.cfg);
     this.shopify = new WorkerShopifyService(this.cfg, this.store);
     this.notion = new WorkerNotionService(this.cfg);
     this.email = new WorkerEmailService(this.cfg);
+    this.sheets = new WorkerGoogleSheetsService(this.cfg, this.store);
   }
 
   async analyzeTicket(
@@ -255,11 +264,16 @@ export class WorkerSupportWorkflow {
 
       if (this.email.isConfigured() && resolvedDraftEmail?.to && !emailDraftId) {
         try {
+          const attachments = dataUrlsToEmailAttachments(
+            payload.images ?? [],
+            `ticket-${payload.ticketId}`,
+          );
           const draft = await this.email.createDraft({
             to: resolvedDraftEmail.to,
             cc: resolvedDraftEmail.cc ?? undefined,
             subject: resolvedDraftEmail.subject,
             text: resolvedDraftEmail.body,
+            attachments,
           });
           emailDraftId = draft.id;
           emailDraftUrl = draft.webUrl;
@@ -284,6 +298,28 @@ export class WorkerSupportWorkflow {
         detail: `Saved tracker, ${affectedProducts.length} product(s)${extras.length ? ` & ${extras.join(", ")}` : ""}`,
         elapsedMs: Date.now() - tNotion,
       });
+    }
+
+    if (this.sheets.isConfigured()) {
+      const sheetFollowup =
+        triage.decision === "knock_warehouse"
+          ? "Needs Warehouse"
+          : triage.decision === "needs_review"
+            ? "Follow Up Today"
+            : "None";
+      try {
+        await this.sheets.upsertFollowupRow({
+          ticketId: payload.ticketId,
+          orderNumber: resolvedOrderNumber,
+          trackingNumber: extractTrackingString(order),
+          issue: formatIssueCell(triage.issue, triage.summary),
+          status: mapTriageToSheetStatus(triage.decision),
+          followup: sheetFollowup,
+          result: triage.summary,
+        });
+      } catch {
+        // Non-fatal until Google Sheets OAuth is authorized
+      }
     }
 
     emit({ step: "complete", status: "done", detail: "Analysis ready" });
@@ -345,6 +381,22 @@ export class WorkerSupportWorkflow {
         notionIssueUrl,
       });
 
+      if (this.sheets.isConfigured()) {
+        await this.sheets
+          .upsertFollowupRow({
+            ticketId: payload.ticketId,
+            orderNumber: payload.orderNumber ?? null,
+            trackingNumber: null,
+            issue: payload.issue
+              ? formatIssueCell(payload.issue, payload.warehouseNotes || "Resolved")
+              : payload.warehouseNotes || "Resolved by Customer Support",
+            status: "Resolved",
+            followup: "Completed",
+            result: payload.warehouseNotes || "Resolved by Customer Support",
+          })
+          .catch(() => undefined);
+      }
+
       return {
         ok: true,
         notionIssueUrl,
@@ -404,6 +456,7 @@ export class WorkerSupportWorkflow {
         ]
           .join("\n")
           .replace(/\n{3,}/g, "\n\n"),
+        attachments: payload.attachments,
       });
       warehouseEmailSent = true;
     }
@@ -417,6 +470,22 @@ export class WorkerSupportWorkflow {
       notionIssueUrl,
       issueCategory: issue.category,
     });
+
+    if (this.sheets.isConfigured()) {
+      await this.sheets
+        .upsertFollowupRow({
+          ticketId: payload.ticketId,
+          orderNumber: payload.orderNumber ?? null,
+          trackingNumber: null,
+          issue: formatIssueCell(issue, payload.warehouseNotes || issue.reason),
+          status: isKnock ? "Escalated" : "In Progress",
+          followup: isKnock ? "Needs Warehouse" : "Follow Up Today",
+          result: warehouseEmailSent
+            ? `Emailed warehouse (${this.email.name})`
+            : payload.warehouseNotes || issue.reason,
+        })
+        .catch(() => undefined);
+    }
 
     const parts: string[] = [];
     if (notionIssueUrl) parts.push("Updated Notion Followup Tracker");
@@ -439,6 +508,7 @@ export class WorkerSupportWorkflow {
       cc: input.cc,
       subject: input.subject,
       text: input.text,
+      attachments: input.attachments,
     });
     return {
       provider: this.email.name,
