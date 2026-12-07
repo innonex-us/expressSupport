@@ -125,29 +125,55 @@ function extractJsonObject(raw: string): unknown {
   }
 }
 
-function formatEmailWithSignOff(rawReply: string, signOff: string): string {
+function extractCustomerFirstName(
+  ticket: ZendeskTicketPayload,
+  order: ShopifyOrderSummary | null,
+): string | null {
+  const rawName = (order?.customerName || ticket.customerName || "").trim();
+  if (!rawName || rawName.includes("@")) return null;
+  const first = rawName.split(/\s+/)[0]?.replace(/[^a-zA-Z'-]/g, "") ?? "";
+  if (!first || /^(unknown|customer|user|guest)$/i.test(first)) return null;
+  return first.charAt(0).toUpperCase() + first.slice(1);
+}
+
+function formatEmailWithSignOff(
+  rawReply: string,
+  signOff: string,
+  customerFirstName: string | null = null,
+): string {
   let text = rawReply
     .replace(/\r\n/g, "\n")
     .replace(/\\n/g, "\n")
     .trim();
 
   if (!text) {
-    return `Hello,\n\nThank you for reaching out to ${env.BRAND_NAME}.\n\n${signOff}`;
+    const greeting = customerFirstName ? `Hi ${customerFirstName},` : "Hi there,";
+    return `${greeting}\n\nThank you for reaching out to ${env.BRAND_NAME}.\n\n${signOff}`;
   }
 
-  // Strip any existing sign-off so we consistently close with the expected sign-off
+  // Strip only genuine trailing sign-offs so closing sentences like "Thank you..." or "Thanks for..." stay intact
   text = text
     .replace(
-      /(?:\n+|(?<=[.!?])\s+)(?:best\s*regards|warm\s*regards|kind\s*regards|regards|sincerely|best|thanks|thank\s+you)[,!]*\s*(?:\n[\s\S]*|\s+[A-Z][^\n]{0,80})?$/i,
+      /(?:\n+|(?<=[.!?])\s+)(?:(?:best|warm|kind)\s+regards|regards|sincerely)[,!]*\s*(?:\n[\s\S]*)?$/i,
       "",
     )
+    .replace(/\n+(?:best|thanks|thank\s+you)[,!]*\s*(?:\n[\s\S]{0,120})?$/i, "")
     .trim();
 
   // Separate opening greeting onto its own paragraph
   text = text.replace(
-    /^((?:hi|hello|dear|good\s+(?:morning|afternoon|evening))[^,\n]{0,60},)\s+/i,
-    "$1\n\n",
+    /^((?:hi|hello|hey|dear|good\s+(?:morning|afternoon|evening))[^,\n]{0,60},)\s+([a-z]?)/i,
+    (_m, greetingPart: string, nextChar: string) =>
+      `${greetingPart}\n\n${nextChar ? nextChar.toUpperCase() : ""}`,
   );
+
+  if (
+    signOff.includes("Customer Support") &&
+    !/^(?:hi|hello|hey|dear|good\s+(?:morning|afternoon|evening))\b/i.test(text)
+  ) {
+    const greeting = customerFirstName ? `Hi ${customerFirstName},` : "Hi there,";
+    text = `${greeting}\n\n${text}`;
+  }
 
   // Split dense single-paragraph bodies into clean 2-sentence paragraphs
   const parts = text
@@ -158,7 +184,7 @@ function formatEmailWithSignOff(rawReply: string, signOff: string): string {
   const normalizedParagraphs: string[] = [];
   for (let i = 0; i < parts.length; i++) {
     const block = parts[i];
-    if (i === 0 && /^(hi|hello|dear|good\s+)/i.test(block) && block.length < 70) {
+    if (i === 0 && /^(hi|hello|hey|dear|good\s+)/i.test(block) && block.length < 70) {
       normalizedParagraphs.push(block);
       continue;
     }
@@ -179,10 +205,14 @@ function formatEmailWithSignOff(rawReply: string, signOff: string): string {
   return `${normalizedParagraphs.join("\n\n")}\n\n${signOff}`;
 }
 
-function formatReplyWithBestRegards(rawReply: string): string {
+function formatReplyWithBestRegards(
+  rawReply: string,
+  customerFirstName: string | null = null,
+): string {
   return formatEmailWithSignOff(
     rawReply,
     `Best regards,\n${env.BRAND_NAME} Customer Support`,
+    customerFirstName,
   );
 }
 
@@ -287,12 +317,12 @@ export class NvidiaAiService {
     const buildPayload = (model: string, includeChatTemplateKwargs: boolean) => ({
       model,
       temperature: 0.1,
-      max_tokens: 2000,
+      max_tokens: 3000,
       ...(includeChatTemplateKwargs ? { chat_template_kwargs: { enable_thinking: false } } : {}),
       messages: [
         {
           role: "system" as const,
-          content: `${systemPrompt}\n\nIMPORTANT: Respond with ONLY a valid JSON object matching the requested schema. No extra prose.`,
+          content: `${systemPrompt}\n\nIMPORTANT: Respond with ONLY a valid JSON object matching the requested schema. Keep all reasoning private — do NOT write chain-of-thought inside JSON string fields.`,
         },
         { role: "user" as const, content: userContent },
       ],
@@ -395,30 +425,36 @@ ${buildStorePolicyPrompt()}
 ${buildWarehouseDirectoryPrompt()}
 
 Decision rules:
-1. "resolve": Use when the inquiry can be answered directly from the Shopify order or the store playbooks above without warehouse intervention (e.g., providing return/exchange instructions, providing tracking numbers/URLs, confirming delivery/payment status, or confirming an already REFUNDED / PARTIALLY_REFUNDED order to the original payment method with a 5–10 business day posting window). Draft a polite, clear, ready-to-send customer reply with exact order/tracking/refund facts and sign off cleanly.
-2. "knock_warehouse": Use when there is ANY physical/order execution problem — such as packaging issue, damaged product, missing item, wrong item sent, stuck unfulfilled order past normal dispatch, or delivery failure/marked-delivered-not-received requiring warehouse check.
-   - For "knock_warehouse", the suggestedReply MUST politely let the customer know that we are checking with our warehouse ("knocking our warehouse team") right now and will follow up with an update shortly.
+1. "resolve": Use when the inquiry can be answered directly from Shopify order or store playbooks without warehouse intervention — including ALL sizing/fit complaints, changed mind / mood changes, possible mislabeled garment sizing issues where the bottom line is offering Refund vs. Exchange, within-window returns, past-15-day courtesy Store Credit / ${env.EXCHANGE_PROMO_CODE} exchange offers, tracking numbers/URLs, or already REFUNDED / PARTIALLY_REFUNDED orders. Set "draftEmail": null and draft a clear, ready-to-send customer reply.
+2. "knock_warehouse": STRICTLY for warehouse fulfillment/shipping/picking/packing execution problems ONLY — such as stuck unfulfilled/label past normal dispatch, missing item, wrong SKU/product packed in box, physical transit damage, packaging issue, or marked-delivered-not-received. NEVER use "knock_warehouse" for sizing, fit, changed mind, mood change, or customer preference.
+   - For "knock_warehouse", the suggestedReply MUST politely let the customer know that we are checking with our warehouse team right now and will follow up with an update shortly.
    - You MUST populate "issue" with:
      - category: MUST be one of these exact strings ONLY: "Packaging", "Delivery", "Missing Item", "Damaged", "Wrong Item", "Other" (use "Delivery" for stuck shipments, unfulfilled orders, carrier delays, or lost packages — NEVER invent snake_case values like "stuck_shipment")
      - reason: concise factual explanation including what went wrong and relevant line items/tracking
      - priority: "High" (damaged, wrong/missing item, lost/stuck delivery, urgent/angry customer), "Medium" (packaging complaint or minor delay), or "Low"
 3. "needs_review": Use when the order cannot be located, Shopify order lookup is unavailable ("shopifyLookupError" is non-null), the request is ambiguous, or involves complex refunds/chargebacks/fraud requiring human judgment. Still provide a helpful draft reply asking for clarification if needed. If "shopifyLookupError" is present, NEVER tell the customer their order could not be found in our system — draft a helpful reply without fabricating order details and note in "summary" that Shopify lookup was temporarily unavailable.
+3b. BOTTOM LINE & POINT OF ACTION (MANDATORY):
+   - Always state the clear **Point of Action** in "summary" (format: "<1 factual sentence>. Point of Action: <exact agent next step, e.g. 'Ask customer if they want a Refund or Exchange (NATHAN10) — no warehouse contact needed'>").
+   - For ANY return/sizing/mood-change/mislabeled garment request, the bottom line for the customer is: **Do they want a Refund or an Exchange?** Clearly offer Refund (or Store Credit past 15 days) vs. Exchange (${env.EXCHANGE_PROMO_CODE}) and ask which one they want.
 4. IMAGES: If images are attached from the customer/ticket, inspect every image carefully (check for damage, defects, wrong item/color/size, packaging condition, shipping labels, or jacket & inside tag/label verification photos) and explicitly reflect what you see in "summary", "issue.reason", and "suggestedReply".
 4b. PREVIOUS HISTORY & CONTINUITY (MANDATORY — DO NOT MISS ANY CONTEXT):
    - Carefully read the ENTIRE current ticket thread from the earliest message to the latest (including internal notes marked "isInternal": true), ALL "previousTickets" (especially any ticket marked "isFollowupSource": true), ALL "sideConversations", "interactionHistoryNotes", and "internalSupportHistory".
    - Carry forward all prior context: what the customer already sent or asked, what our team previously promised or confirmed, prior refunds/replacements, and whether the warehouse was already contacted.
    - NEVER re-ask for information, order numbers, or photos the customer already provided earlier in this ticket or in a previous ticket.
    - Keep internal notes ("isInternal": true), "sideConversations", and "internalSupportHistory" private — use them for accuracy and continuity, never expose raw internal notes or warehouse email threads to the customer.
-5. HUMANIZED ENGLISH, ACCURACY & FORMATTING (MANDATORY):
-   - Write like a real, helpful support teammate — natural, warm, clear, and direct.
-   - NEVER use robotic AI phrases ("Rest assured", "I understand your frustration", "I apologize for any inconvenience caused", "Please note that", "Thank you for your patience and understanding", "Kindly be advised", "Feel free to reach out").
-   - ACCURACY FIRST: State ONLY verified facts directly from the ticket or Shopify order (order #, tracking #, carrier status, stock, refund status). Never guess or invent details.
-   - PHOTO RULE (STRICT): NEVER ask for photos unless the product is damaged/defective or the wrong item/wrong color.
-   - Keep BOTH "suggestedReply" and "draftEmail.body" SHORT and TARGETED — 2–4 concise sentences max (roughly 40–85 words for the body). Never ramble, never use bullet-point form walls, and never repeat the customer's full story.
-   - OUT-OF-STOCK RULE (MANDATORY): Check each ordered line item's "stock.available" at "${env.SHOPIFY_STOCK_LOCATION}". Whenever an ordered item shows 0 in stock (available === 0), you MUST explicitly mention that the item/SKU is currently out of stock (0 available at ${env.SHOPIFY_STOCK_LOCATION}) in "draftEmail.body", "summary", and "todos" — and never promise an immediate reshipment of an out-of-stock item.
-   - For "suggestedReply" (customer-facing Zendesk reply): use clean blank lines (\\n\\n) and ALWAYS end on new lines with:
+5. HUMANIZED ENGLISH, SELF-CHECK & COMPLETE CLOSURE (MANDATORY):
+   - Write like a real, helpful support teammate reading the email aloud before hitting Send — natural, warm, clear, and conversational.
+   - Start "suggestedReply" by addressing the customer by first name ("Hi <First Name>," if known, else "Hi there,").
+   - SELF-CHECK BEFORE OUTPUTTING: Read your entire "suggestedReply" end-to-end. Does it make total sense? Does it actually answer what the customer asked and give them a clear alternative or next step?
+   - NEVER write robotic AI templates or empty promises like "I've located your order", "which has now passed", "I can provide details on our refund policy", "next steps for your request", "Rest assured", "I understand your frustration", "I apologize for any inconvenience caused", "Please note that", "Thank you for your patience and understanding", "Kindly be advised", or "Feel free to reach out". Give the actual facts, options, address, or discount code directly.
+   - PAST RETURN WINDOW RULE: If the order was delivered more than 15 days ago and the customer asks for a return/exchange, NEVER just say the window closed or leave them without an alternative. Explain kindly that our 15-day standard refund window has passed, then immediately offer Store Credit or an Exchange (with our 10% code ${env.EXCHANGE_PROMO_CODE}) as long as the item is unworn with original tags and packaging, and include the return warehouse address so they can take action right away.
+   - COMPLETE CLOSURE: Every "suggestedReply" MUST end with a clear closing sentence telling the customer what happens next or what to reply with (e.g., "Just let me know which option works best for you, and if you ship it back please send over the tracking number."), followed by a blank line and:
 Best regards,
 ${env.BRAND_NAME} Customer Support
+   - ACCURACY FIRST: State ONLY verified facts directly from the ticket or Shopify order (order #, tracking #, carrier status, stock, refund status). Never guess or invent details.
+   - PHOTO RULE (STRICT): NEVER ask for photos unless the product is damaged/defective or the wrong item/wrong color.
+   - Keep "suggestedReply" concise and natural (3–5 short sentences, ~55–110 words) and "draftEmail.body" short and direct (2–4 sentences, ~40–85 words). Never ramble, never use bullet-point form walls, and never repeat the customer's full story.
+   - OUT-OF-STOCK RULE (MANDATORY): Check each ordered line item's "stock.available" at "${env.SHOPIFY_STOCK_LOCATION}". Whenever an ordered item shows 0 in stock (available === 0), you MUST explicitly mention that the item/SKU is currently out of stock (0 available at ${env.SHOPIFY_STOCK_LOCATION}) in "draftEmail.body", "summary", and "todos" — and never promise an immediate reshipment of an out-of-stock item.
 6. ACTIONABLE TODO LIST ("todos"):
    - Create a targeted todo list (1–4 short, imperative action items) based on your triage verdict, Shopify order, ${env.SHOPIFY_STOCK_LOCATION} stock, and delivery status:
      - For "knock_warehouse": e.g. follow up with warehouse on the order/tracking, note if ${env.SHOPIFY_STOCK_LOCATION} stock is 0 (flag refund/cancellation instead of reshipment), and update customer once warehouse replies.
@@ -444,7 +480,7 @@ Return ONLY JSON matching:
 {
   "decision": "resolve" | "knock_warehouse" | "needs_review",
   "confidence": number (0..1),
-  "summary": string (1-2 sentences),
+  "summary": string (1 factual sentence + "Point of Action: <exact agent next step>" — NEVER put reasoning/monologue here),
   "suggestedReply": string,
   "issue": { "category": "Packaging" | "Delivery" | "Missing Item" | "Damaged" | "Wrong Item" | "Other", "reason": string, "priority": "High" | "Medium" | "Low" } | null,
   "todos": [
@@ -489,6 +525,8 @@ Return ONLY JSON matching:
       ticket.images ?? [],
     );
 
+    const customerFirstName = extractCustomerFirstName(ticket, order);
+
     // Never create email drafts for customers; Draft Email is strictly for internal/warehouse use
     const formattedDraftEmail =
       result.draftEmail && result.draftEmail.audience !== "customer"
@@ -500,7 +538,10 @@ Return ONLY JSON matching:
 
     return {
       ...result,
-      suggestedReply: formatReplyWithBestRegards(result.suggestedReply),
+      suggestedReply: formatReplyWithBestRegards(
+        result.suggestedReply,
+        customerFirstName,
+      ),
       draftEmail: formattedDraftEmail,
     };
   }

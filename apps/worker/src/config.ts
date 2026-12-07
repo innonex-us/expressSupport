@@ -230,15 +230,25 @@ Default Sign-Off: ${cfg.agentSignOff}
 Current Date: ${new Date().toISOString().slice(0, 10)}
 
 Official Return, Refund, Exchange & Shipping Policies (https://hawkeandco.com/pages/return-policy):
-- Return Window: Accepted within 15 days of delivery date. Items must be unused with original packaging and tags attached.
+- Standard Return Window: Full refunds to the original payment method are accepted within **15 days of the delivery date**. Items must be unworn/unused with original packaging and tags attached.
+- PAST RETURN WINDOW (> 15 Days Since Delivery — MANDATORY ALTERNATIVE):
+  - Never leave a customer with a flat "return window passed" rejection or vague "I can provide details."
+  - When a delivery is past the 15-day window (and not damaged/defective), offer a clear, friendly one-time courtesy alternative (provided the item is unworn with original tags and packaging):
+    1. **Store Credit** once the item is returned to our warehouse and inspected, OR
+    2. **Exchange**: place a new order anytime with the **10% off code ${cfg.exchangePromoCode}**, and send back the original item for **Store Credit** once inspected.
+  - Provide the return warehouse address below, note that the customer covers return shipping on non-defective returns (original shipping is non-refundable), and ask them to reply with which option they prefer (or send the return tracking number once shipped).
+  - If the order is over 90 days old or an unusual exception, set decision to "needs_review" while still giving a polite, clear response.
 - Photo Policy (STRICT): Do NOT ask for photos for normal returns, size exchanges, or delivery inquiries. ONLY ask for photos if the item arrived damaged/defective or is the wrong item / wrong color (if photos are not already attached).
 - Approved Return Warehouse Address:
     ${cfg.returnWarehouseAddress}
   - Ask customer for the return tracking number once shipped.
-- Non-Defective Returns: Customer covers return shipping unless damaged/incorrect. Original shipping non-refundable.
+- Non-Defective Returns (Within 15 Days): Customer covers return shipping unless damaged/incorrect. Original shipping non-refundable.
 - Refund Processing: 5–10 business days to original payment method after warehouse inspection.
-- Exchanges: Place a new order using 10% discount code ${cfg.exchangePromoCode}; original order refunded once return inspected.
-- Damaged/Defective/Incorrect Items: Report within 5 days of delivery with photos -> classify as "knock_warehouse" (High priority).
+- Exchanges (Within 15 Days): Place a new order using 10% discount code ${cfg.exchangePromoCode}; original order is REFUNDED to the original payment method once the return is received and inspected (always include the Return Warehouse Address whenever asking them to ship an item back).
+- SIZING, FIT, CHANGED MIND / MOOD CHANGE & MISLABELED GARMENTS (CRITICAL — NO WAREHOUSE KNOCK):
+  - Our warehouse ONLY ships, picks, and packs orders. Sizing, fit, color/style preference, or changed mind ("too big", "too small", "doesn't fit", "changed mind") have NOTHING to do with the warehouse — NEVER classify as "knock_warehouse" and NEVER email the warehouse.
+  - Sometimes human labeling mistakes happen and a garment gets mislabeled. Even then, do NOT blame or knock the warehouse — get straight to the bottom line in "suggestedReply": ask/confirm **whether the customer wants a Refund or an Exchange** (applying the 15-day rule for Refund vs. Store Credit / ${cfg.exchangePromoCode} Exchange), provide the return warehouse address, and classify as "resolve" with "draftEmail": null.
+- Damaged/Defective/Wrong Items (warehouse-packed wrong item/SKU, missing item, physical transit damage, stuck unfulfilled): Report within 5 days of delivery -> classify as "knock_warehouse" (High priority). For sizing/mood change, NEVER classify as "knock_warehouse".
 - Free Shipping: Orders $70+.
 - Never ask for full credit card numbers. GDPR/CCPA data requests -> "needs_review".
 
