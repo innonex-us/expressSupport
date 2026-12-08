@@ -121,6 +121,58 @@ const EmailTodosOutputSchema = z.object({
   todos: z.array(EmailTodoItemSchema),
 });
 
+function sanitizeJsonControlChars(input: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    const code = input.charCodeAt(i);
+
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        out += ch;
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        out += ch;
+        inString = false;
+        continue;
+      }
+      if (code === 0x0a) {
+        out += "\\n";
+        continue;
+      }
+      if (code === 0x0d) {
+        out += "\\r";
+        continue;
+      }
+      if (code === 0x09) {
+        out += "\\t";
+        continue;
+      }
+      if (code < 0x20) {
+        continue;
+      }
+      out += ch;
+    } else {
+      if (ch === '"') {
+        inString = true;
+      }
+      out += ch;
+    }
+  }
+
+  return out.replace(/,\s*([}\]])/g, "$1");
+}
+
 function extractJsonObject(raw: string): unknown {
   const trimmed = raw.trim();
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -130,10 +182,19 @@ function extractJsonObject(raw: string): unknown {
   } catch {
     const firstBrace = candidate.indexOf("{");
     const lastBrace = candidate.lastIndexOf("}");
-    if (firstBrace !== -1 && lastBrace > firstBrace) {
-      return JSON.parse(candidate.slice(firstBrace, lastBrace + 1));
+    const slice =
+      firstBrace !== -1 && lastBrace > firstBrace
+        ? candidate.slice(firstBrace, lastBrace + 1)
+        : candidate;
+    try {
+      return JSON.parse(slice);
+    } catch {
+      try {
+        return JSON.parse(sanitizeJsonControlChars(slice));
+      } catch {
+        throw new Error(`Model did not return valid JSON: ${trimmed.slice(0, 200)}`);
+      }
     }
-    throw new Error(`Model did not return valid JSON: ${trimmed.slice(0, 200)}`);
   }
 }
 
