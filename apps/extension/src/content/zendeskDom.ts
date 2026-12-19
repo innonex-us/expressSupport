@@ -542,6 +542,88 @@ function initNetworkTapBridge() {
 
 initNetworkTapBridge();
 
+interface TapCleanMessage {
+  author: string;
+  role: "customer" | "agent" | "unknown";
+  body: string;
+  timestamp?: string;
+  isInternal?: boolean;
+  imageUrls: string[];
+}
+
+interface TapCleanTicket {
+  ticketId: string;
+  subject?: string;
+  status?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  tags?: string[];
+  description?: string;
+  via?: {
+    source?: {
+      rel?: string | null;
+      from?: { ticket_id?: number; id?: number };
+    };
+  };
+  messages: TapCleanMessage[];
+}
+
+interface TapHistoryPayload {
+  currentTicketId: string;
+  requester?: { id?: string; name?: string | null; email?: string | null } | null;
+  imageUrls?: string[];
+  tickets: TapCleanTicket[];
+}
+
+let tapReqCounter = 0;
+
+function requestFullConvoHistoryFromTap(
+  ticketId: string,
+  timeoutMs = 7000,
+): Promise<TapHistoryPayload | null> {
+  if (typeof window === "undefined") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const requestId = `es_tap_${++tapReqCounter}_${Date.now()}`;
+    const timer = window.setTimeout(() => {
+      window.removeEventListener("message", onMessage);
+      resolve(null);
+    }, timeoutMs);
+
+    function onMessage(event: MessageEvent) {
+      if (event.source !== window) return;
+      const msg = event.data as {
+        source?: string;
+        type?: string;
+        requestId?: string;
+        ok?: boolean;
+        payload?: TapHistoryPayload;
+      } | null;
+      if (
+        !msg ||
+        msg.source !== "es-zd-tap" ||
+        msg.type !== "FETCH_FULL_CONVO_HISTORY_RESULT" ||
+        msg.requestId !== requestId
+      ) {
+        return;
+      }
+      window.clearTimeout(timer);
+      window.removeEventListener("message", onMessage);
+      resolve(msg.ok && msg.payload ? msg.payload : null);
+    }
+
+    window.addEventListener("message", onMessage);
+    window.postMessage(
+      {
+        source: "es-zd-tap",
+        type: "FETCH_FULL_CONVO_HISTORY",
+        requestId,
+        ticketId,
+      },
+      "*",
+    );
+  });
+}
+
 async function fetchZendeskJson<T>(path: string, timeoutMs = 4500): Promise<T | null> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
@@ -627,6 +709,98 @@ async function fetchFullTicketAndHistoryFromZendeskApi(
 
   // Trigger a quick replay sync from MAIN-world network tap in case Zendesk just loaded new data
   window.dispatchEvent(new CustomEvent(NET_EVENT_SYNC_REQ));
+
+  // Prefer full GraphQL BFFConvoLogQuery hydration (exact current + all prior tickets + images)
+  const tapHistory = await requestFullConvoHistoryFromTap(ticketId).catch(() => null);
+  if (tapHistory && tapHistory.tickets.length > 0) {
+    const currentTap = tapHistory.tickets.find((t) => t.ticketId === String(ticketId));
+    const followupSourceId =
+      currentTap?.via?.source?.from?.ticket_id ||
+      (currentTap?.via?.source?.rel === "follow_up" ? currentTap?.via?.source?.from?.id : undefined);
+
+    const toZendeskMessages = (msgs: TapCleanMessage[], limit: number): ZendeskMessage[] =>
+      msgs.slice(-limit).map((m) => ({
+        author: m.author,
+        role: m.role,
+        body: m.body,
+        ...(m.timestamp ? { timestamp: m.timestamp } : {}),
+        ...(m.isInternal ? { isInternal: true } : {}),
+      }));
+
+    const currentMsgs = currentTap ? toZendeskMessages(currentTap.messages, 40) : [];
+    if (currentMsgs.length === 0 && currentTap?.description?.trim()) {
+      currentMsgs.push({
+        author: tapHistory.requester?.name || tapHistory.requester?.email || "Customer",
+        role: "customer",
+        body: currentTap.description.trim().slice(0, 3500),
+        ...(currentTap.createdAt ? { timestamp: currentTap.createdAt } : {}),
+      });
+    }
+
+    const previousTickets: PreviousTicketContext[] = tapHistory.tickets
+      .filter((t) => t.ticketId !== String(ticketId))
+      .slice(0, 5)
+      .map((t) => ({
+        ticketId: t.ticketId,
+        subject: t.subject || `Ticket #${t.ticketId}`,
+        status: t.status,
+        createdAt: t.createdAt,
+        updatedAt: t.updatedAt,
+        tags: t.tags ?? [],
+        isFollowupSource:
+          followupSourceId !== undefined && String(followupSourceId) === String(t.ticketId),
+        messages: toZendeskMessages(t.messages, 15),
+      }));
+
+    const requesterId = tapHistory.requester?.id;
+    const cachedSideConvs = netCache.sideConvsByTicketId.get(ticketId) ?? [];
+    const sideConversations: SideConversationContext[] = cachedSideConvs.slice(0, 4).map((sc) => ({
+      id: sc.id,
+      subject: sc.subject || "Side Conversation",
+      state: sc.state,
+      participants: (sc.participants ?? []).map((p) => p.email || p.name || "").filter(Boolean),
+      messages: (netCache.sideConvEventsByKey.get(`${ticketId}:${sc.id}`) ?? [])
+        .map((ev) => {
+          const body = (ev.message?.body || ev.message?.preview_text || "").trim();
+          if (!body) return null;
+          return {
+            author: ev.actor?.name || ev.actor?.email || "Team",
+            role: "agent" as const,
+            body: body.slice(0, 1500),
+            ...(ev.created_at ? { timestamp: ev.created_at } : {}),
+            isInternal: true,
+          };
+        })
+        .filter((m): m is NonNullable<typeof m> => m !== null)
+        .slice(-8),
+    }));
+
+    const networkNotes = [
+      ...(requesterId ? netCache.userEventsByUserId.get(String(requesterId)) ?? [] : []),
+      ...netCache.graphqlNotes,
+    ].slice(0, 15);
+
+    const customerEmail =
+      (tapHistory.requester?.email && isLikelyCustomerEmail(tapHistory.requester.email)
+        ? tapHistory.requester.email
+        : tapHistory.requester?.email) || fallbackEmail;
+
+    if (currentMsgs.length > 0 || previousTickets.length > 0) {
+      return {
+        subject: currentTap?.subject,
+        customerEmail,
+        customerName: tapHistory.requester?.name || undefined,
+        ticketStatus: currentTap?.status,
+        ticketTags: currentTap?.tags ?? [],
+        messages: currentMsgs,
+        previousTickets,
+        sideConversations,
+        networkNotes,
+        apiImageUrls: (tapHistory.imageUrls ?? []).filter((u) => !isIgnoredImageUrl(u)),
+        usedNetworkTap: true,
+      };
+    }
+  }
 
   const cachedTicket = netCache.ticketsById.get(ticketId);
   const cachedComments = netCache.commentsByTicketId.get(ticketId);

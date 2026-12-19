@@ -273,6 +273,126 @@ function formatEmailWithSignOff(
   return `${normalizedParagraphs.join("\n\n")}\n\n${signOff}`;
 }
 
+const FALLBACK_TEXT_MODELS = [
+  "qwen/qwen4-35b-a3b",
+  "nvidia/nemotron-3.5-lightning-30b-a3b",
+];
+
+function stripQuotedEmailNoise(text: string): string {
+  let cleaned = text.replace(/\r\n/g, "\n").trim();
+  // Trim common email reply-chain boilerplate if message is long
+  if (cleaned.length > 900) {
+    cleaned = cleaned
+      .replace(/\n-{2,}\s*Original Message\s*-{2,}[\s\S]*$/i, "\n[...quoted thread trimmed...]")
+      .replace(/\nOn\s+(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun|[A-Z][a-z]{2,8})\b[^\n]{10,120}\bwrote:\s*\n[\s\S]*$/i, "\n[...quoted reply trimmed...]");
+  }
+  return cleaned;
+}
+
+function clampText(text: string, maxChars: number): string {
+  const cleaned = stripQuotedEmailNoise(text);
+  if (cleaned.length <= maxChars) return cleaned;
+  const head = Math.floor(maxChars * 0.72);
+  const tail = maxChars - head - 28;
+  return `${cleaned.slice(0, head)}\n[...middle trimmed...]\n${cleaned.slice(-Math.max(0, tail))}`;
+}
+
+function selectBudgetedMessages(
+  messages: ZendeskTicketPayload["messages"],
+  maxCount: number,
+  maxCharsPerMsg: number,
+) {
+  if (messages.length <= maxCount) {
+    return messages.map((m) => ({
+      ...m,
+      body: clampText(m.body, maxCharsPerMsg),
+    }));
+  }
+
+  // Always keep: ticket fields (if first), opening customer message, and most recent messages
+  const keptIndexes = new Set<number>();
+  if (messages[0]?.role === "unknown") keptIndexes.add(0);
+  const firstCustomerIdx = messages.findIndex((m) => m.role === "customer");
+  if (firstCustomerIdx >= 0) keptIndexes.add(firstCustomerIdx);
+  else keptIndexes.add(0);
+
+  const recentStart = Math.max(0, messages.length - (maxCount - keptIndexes.size));
+  for (let i = recentStart; i < messages.length; i++) {
+    keptIndexes.add(i);
+  }
+
+  const ordered = Array.from(keptIndexes).sort((a, b) => a - b);
+  const result = ordered.map((idx) => ({
+    ...messages[idx],
+    body: clampText(messages[idx].body, maxCharsPerMsg),
+  }));
+
+  const omittedCount = messages.length - ordered.length;
+  if (omittedCount > 0) {
+    result.splice(1, 0, {
+      author: "System Context Note",
+      role: "unknown",
+      body: `[${omittedCount} older middle message(s) omitted to preserve context accuracy; opening and latest messages are intact.]`,
+    });
+  }
+  return result;
+}
+
+function buildBudgetedAiPayload(input: {
+  ticket: ZendeskTicketPayload;
+  order: ShopifyOrderSummary | null;
+  internalHistory: CustomerHistoryEntry[];
+  shopifyLookupError: string | null;
+  compact?: boolean;
+}) {
+  const { ticket, order, internalHistory, shopifyLookupError, compact = false } = input;
+  const maxMsgs = compact ? 12 : 24;
+  const maxMsgChars = compact ? 1100 : 2200;
+  const maxPriorTickets = compact ? 2 : 5;
+  const maxPriorMsgs = compact ? 4 : 8;
+  const maxPriorChars = compact ? 600 : 1000;
+
+  const sortedPrevious = [...(ticket.previousTickets ?? [])]
+    .sort((a, b) => Number(Boolean(b.isFollowupSource)) - Number(Boolean(a.isFollowupSource)))
+    .slice(0, maxPriorTickets)
+    .map((pt) => ({
+      ...pt,
+      messages: selectBudgetedMessages(pt.messages ?? [], maxPriorMsgs, maxPriorChars),
+    }));
+
+  const sideConvs = (ticket.sideConversations ?? [])
+    .slice(0, compact ? 2 : 4)
+    .map((sc) => ({
+      ...sc,
+      messages: selectBudgetedMessages(sc.messages ?? [], compact ? 3 : 6, 800),
+    }));
+
+  const payloadObj = {
+    ...(ticket.customInstruction?.trim()
+      ? { agentInstruction: ticket.customInstruction.trim() }
+      : {}),
+    ticket: {
+      ticketId: ticket.ticketId,
+      subject: ticket.subject,
+      status: ticket.ticketStatus ?? null,
+      tags: ticket.ticketTags ?? [],
+      customerName: ticket.customerName,
+      customerEmail: ticket.customerEmail,
+      imageCount: ticket.images?.length ?? 0,
+      totalMessagesInThread: ticket.messages.length,
+      messages: selectBudgetedMessages(ticket.messages, maxMsgs, maxMsgChars),
+      previousTickets: sortedPrevious,
+      sideConversations: sideConvs,
+      interactionHistoryNotes: (ticket.interactionHistoryNotes ?? []).slice(0, compact ? 6 : 15),
+    },
+    internalSupportHistory: internalHistory.slice(0, compact ? 3 : 8),
+    shopifyOrder: order,
+    ...(shopifyLookupError ? { shopifyLookupError } : {}),
+  };
+
+  return JSON.stringify(payloadObj);
+}
+
 export class WorkerAiService {
   constructor(private readonly cfg: WorkerRuntimeConfig) {}
 
@@ -309,13 +429,14 @@ export class WorkerAiService {
       body: JSON.stringify({
         model: input.model,
         temperature: input.temperature ?? 0.1,
-        max_tokens: input.maxTokens ?? 2000,
+        max_tokens: input.maxTokens ?? 2500,
         chat_template_kwargs: { enable_thinking: false },
         messages: [
           { role: "system", content: input.systemPrompt },
           { role: "user", content: userContent },
         ],
       }),
+      signal: AbortSignal.timeout(22000),
     });
 
     if (!res.ok) {
@@ -339,18 +460,38 @@ export class WorkerAiService {
     userPrompt: string,
     schema: z.ZodType<T, z.ZodTypeDef, unknown>,
     imageUrls: string[] = [],
+    compactUserPrompt?: string,
   ): Promise<T> {
-    const model =
-      imageUrls.length > 0 ? this.cfg.nvidiaVisionModel : this.cfg.nvidiaModel;
-    const content = await this.chatCompletion({
-      model,
-      systemPrompt: `${systemPrompt}\n\nIMPORTANT: Respond with ONLY a valid JSON object matching the requested schema. Keep all reasoning private — do NOT write chain-of-thought inside JSON string fields.`,
-      userPrompt,
-      imageUrls,
-      maxTokens: 3000,
-      temperature: 0.1,
-    });
-    return schema.parse(extractJsonObject(content));
+    const hasImages = imageUrls.length > 0;
+    const primaryModel = hasImages ? this.cfg.nvidiaVisionModel : this.cfg.nvidiaModel;
+    const candidates = hasImages
+      ? [primaryModel, this.cfg.nvidiaModel]
+      : [primaryModel, ...FALLBACK_TEXT_MODELS];
+    const uniqueModels = Array.from(new Set(candidates.filter(Boolean)));
+
+    const wrappedSystem = `${systemPrompt}\n\nIMPORTANT: Respond with ONLY a valid JSON object matching the requested schema. Keep all reasoning private — do NOT write chain-of-thought inside JSON string fields.`;
+
+    let lastErr: unknown = null;
+    for (let i = 0; i < uniqueModels.length; i++) {
+      const model = uniqueModels[i];
+      const useImages = hasImages && model === this.cfg.nvidiaVisionModel ? imageUrls : [];
+      const promptToUse = i > 0 && compactUserPrompt ? compactUserPrompt : userPrompt;
+      try {
+        const content = await this.chatCompletion({
+          model,
+          systemPrompt: wrappedSystem,
+          userPrompt: promptToUse,
+          imageUrls: useImages,
+          maxTokens: 3000,
+          temperature: 0.1,
+        });
+        return schema.parse(extractJsonObject(content));
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || "AI request failed"));
   }
 
   async extractLookupHints(
@@ -433,8 +574,10 @@ Decision rules:
    - Always identify the clear **Point of Action** in "summary" (format: "<1 short factual sentence>. Point of Action: <exact next action for the agent, e.g. 'Ask customer if they want a Refund or Exchange (NATHAN10) — no warehouse knock needed' or 'Knock CA warehouse for unfulfilled SKU'>").
    - For ANY return/sizing/mood-change/mislabeled garment request, the bottom line for the customer is: **Do they want a Refund or an Exchange?** Clearly present both options (within 15 days: refund vs. ${this.cfg.exchangePromoCode} exchange; past 15 days: Store Credit vs. ${this.cfg.exchangePromoCode} exchange) and ask which one they want.
 4. IMAGES: Inspect every attached image carefully and reflect findings in "summary", "issue.reason", and "suggestedReply".
-4b. PREVIOUS HISTORY & CONTINUITY (MANDATORY — DO NOT MISS ANY CONTEXT):
+4b. PREVIOUS HISTORY, LARGE THREADS & AGENT INSTRUCTIONS (MANDATORY — DO NOT MISS ANY CONTEXT):
    - Carefully read the ENTIRE current ticket thread from the earliest message to the latest (including internal notes marked "isInternal": true), ALL "previousTickets" (especially any ticket marked "isFollowupSource": true), ALL "sideConversations", "interactionHistoryNotes", and "internalSupportHistory".
+   - If middle messages were trimmed for length, rely strictly on the visible opening, recent messages, and verified Shopify order data — NEVER guess or hallucinate unverified facts.
+   - AGENT INSTRUCTION PRIORITY: If "agentInstruction" is present in the input JSON, follow the agent's explicit instruction closely when deciding the tone, offer, or next step in "suggestedReply" and "summary" (while still keeping verified Shopify facts accurate).
    - Carry forward all prior context: what the customer already sent or asked, what our team previously promised or confirmed, prior refunds/replacements, and whether the warehouse was already contacted.
    - NEVER re-ask for information, order numbers, or photos the customer already provided earlier in this ticket or in a previous ticket.
    - Keep internal notes ("isInternal": true), "sideConversations", and "internalSupportHistory" private — use them for accuracy and continuity, never expose raw internal notes or warehouse email threads to the customer.
@@ -479,28 +622,27 @@ Return ONLY valid minified/clean JSON matching:
   "draftEmail": { "audience": "warehouse"|"internal", "to": string|null, "cc": string|null, "subject": string, "body": string } | null
 }`;
 
+    const standardPayload = buildBudgetedAiPayload({
+      ticket,
+      order,
+      internalHistory,
+      shopifyLookupError,
+      compact: false,
+    });
+    const compactPayload = buildBudgetedAiPayload({
+      ticket,
+      order,
+      internalHistory,
+      shopifyLookupError,
+      compact: true,
+    });
+
     const result = await this.chatJson(
       systemPrompt,
-      JSON.stringify({
-        ticket: {
-          ticketId: ticket.ticketId,
-          subject: ticket.subject,
-          status: ticket.ticketStatus ?? null,
-          tags: ticket.ticketTags ?? [],
-          customerName: ticket.customerName,
-          customerEmail: ticket.customerEmail,
-          imageCount: ticket.images?.length ?? 0,
-          messages: ticket.messages,
-          previousTickets: ticket.previousTickets ?? [],
-          sideConversations: ticket.sideConversations ?? [],
-          interactionHistoryNotes: ticket.interactionHistoryNotes ?? [],
-        },
-        internalSupportHistory: internalHistory,
-        shopifyOrder: order,
-        ...(shopifyLookupError ? { shopifyLookupError } : {}),
-      }),
+      standardPayload.length > 32000 ? compactPayload : standardPayload,
       TicketTriageOutputSchema,
       ticket.images ?? [],
+      compactPayload,
     );
 
     const customerFirstName = extractCustomerFirstName(ticket, order);

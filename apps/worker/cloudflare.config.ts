@@ -21,7 +21,7 @@ export default defineConfig({
 		},
 		env: {
 			NVIDIA_BASE_URL: bindings.text("https://integrate.api.nvidia.com/v1"),
-			NVIDIA_MODEL: bindings.text("nvidia/nemotron-3.5-lightning-30b-a3b"),
+			NVIDIA_MODEL: bindings.text("nvidia/nemotron-3-ultra-550b-a55b"),
 			NVIDIA_VISION_MODEL: bindings.text("nvidia/nemotron-3.5-super-vl-120b-a12b"),
 			SHOPIFY_SHOP_DOMAIN: bindings.text("01462a.myshopify.com"),
 			SHOPIFY_CLIENT_ID: bindings.text("637db25a0653bf4422565704c11d52e5"),

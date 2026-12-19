@@ -140,6 +140,7 @@ export const ZendeskTicketPayloadSchema = z.object({
   previousTickets: z.array(PreviousTicketContextSchema).max(10).optional().default([]),
   sideConversations: z.array(SideConversationContextSchema).max(6).optional().default([]),
   interactionHistoryNotes: z.array(z.string()).max(20).optional().default([]),
+  customInstruction: z.string().max(2000).optional(),
   images: z.array(z.string()).max(6).optional().default([]),
   ticketUrl: z.string().optional(),
 });

@@ -66,7 +66,7 @@ export function getWorkerConfig(env: Env): WorkerRuntimeConfig {
     apiSecret: str(bag, "API_SECRET"),
     nvidiaApiKey: str(bag, "NVIDIA_API_KEY"),
     nvidiaBaseUrl: str(bag, "NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1"),
-    nvidiaModel: str(bag, "NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b"),
+    nvidiaModel: str(bag, "NVIDIA_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
     nvidiaVisionModel: str(bag, "NVIDIA_VISION_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
     shopifyShopDomain: str(bag, "SHOPIFY_SHOP_DOMAIN", "01462a.myshopify.com"),
     shopifyAdminToken: str(bag, "SHOPIFY_ADMIN_TOKEN"),

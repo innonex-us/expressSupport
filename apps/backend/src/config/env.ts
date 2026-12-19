@@ -20,7 +20,7 @@ const EnvSchema = z.object({
 
   NVIDIA_API_KEY: z.string().optional().default(""),
   NVIDIA_BASE_URL: z.string().default("https://integrate.api.nvidia.com/v1"),
-  NVIDIA_MODEL: z.string().default("nvidia/nemotron-3.5-lightning-30b-a3b"),
+  NVIDIA_MODEL: z.string().default("nvidia/nemotron-3-ultra-550b-a55b"),
   NVIDIA_VISION_MODEL: z
     .string()
     .default("nvidia/nemotron-3.5-super-vl-120b-a12b"),

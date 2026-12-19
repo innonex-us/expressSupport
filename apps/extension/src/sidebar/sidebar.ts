@@ -35,6 +35,7 @@ interface TabSessionState {
   liveSteps: LiveStep[];
   liveProgressCollapsed: boolean;
   deliveryCollapsed?: boolean;
+  customInstruction?: string;
   banner: BannerState | null;
 }
 
@@ -127,6 +128,7 @@ class SidebarController {
   private activeTicketId: string | null = null;
   private activeTicket: ZendeskTicketPayload | null = null;
   private analysis: TicketAnalysisResult | null = null;
+  private customInstruction = "";
   private liveSteps: LiveStep[] = [];
   private liveProgressCollapsed = true;
   private deliveryCollapsed = true;
@@ -249,6 +251,7 @@ class SidebarController {
         liveSteps: this.liveSteps,
         liveProgressCollapsed: this.liveProgressCollapsed,
         deliveryCollapsed: this.deliveryCollapsed,
+        customInstruction: this.customInstruction,
         banner: this.banner,
       });
     }
@@ -308,12 +311,14 @@ class SidebarController {
         this.liveSteps = savedForTab.liveSteps;
         this.liveProgressCollapsed = savedForTab.liveProgressCollapsed;
         this.deliveryCollapsed = savedForTab.deliveryCollapsed ?? true;
+        this.customInstruction = savedForTab.customInstruction ?? "";
         this.banner = savedForTab.banner;
       } else if (data.ticketId !== this.activeTicketId || data.tabId !== this.activeTabId) {
         // Ticket URL actually changed (or switched to another Zendesk ticket tab without saved state)
         this.activeTicketId = data.ticketId;
         this.activeTicket = data.ticket;
         this.analysis = null;
+        this.customInstruction = "";
         this.liveSteps = [];
         this.liveProgressCollapsed = !this.expandLiveProgressDefault;
         this.deliveryCollapsed = !this.expandDeliveryDefault;
@@ -414,6 +419,12 @@ class SidebarController {
         elapsedMs: Date.now() - tRead,
       });
 
+      this.syncDraftFromDom();
+      const instruction = this.customInstruction.trim();
+      const analyzePayload: ZendeskTicketPayload = instruction
+        ? { ...data.ticket, customInstruction: instruction }
+        : data.ticket;
+
       const result = await new Promise<TicketAnalysisResult>((resolve, reject) => {
         const port = chrome.runtime.connect({ name: "analyze-stream" });
         let settled = false;
@@ -450,7 +461,7 @@ class SidebarController {
           }
         });
 
-        port.postMessage({ type: "START_ANALYZE", payload: data.ticket });
+        port.postMessage({ type: "START_ANALYZE", payload: analyzePayload });
       });
 
       this.analysis = result;
@@ -753,6 +764,10 @@ class SidebarController {
   }
 
   private syncDraftFromDom() {
+    const instrEl = document.getElementById("agent-instruction") as HTMLTextAreaElement | null;
+    if (instrEl) {
+      this.customInstruction = instrEl.value;
+    }
     const draftEl = document.getElementById("draft-reply") as HTMLTextAreaElement | null;
     if (draftEl && this.analysis) {
       this.analysis.suggestedReply = draftEl.value;
@@ -1393,6 +1408,22 @@ class SidebarController {
               </div>`
             : ""
         }
+        <div class="instruction-box">
+          <div class="instruction-header">
+            <label class="instruction-label" for="agent-instruction">Instruction for AI <span class="field-hint">(optional)</span></label>
+            ${
+              this.customInstruction.trim()
+                ? `<button type="button" class="instruction-clear-btn" id="btn-clear-instruction" title="Clear instruction">Clear</button>`
+                : ""
+            }
+          </div>
+          <textarea
+            id="agent-instruction"
+            class="instruction-input"
+            rows="2"
+            placeholder="e.g. Offer 15% store credit, confirm replacement shipped, or keep reply extra short..."
+          >${escapeHtml(this.customInstruction)}</textarea>
+        </div>
         <button class="btn ${this.analysis ? "btn-secondary" : "btn-primary"}" id="btn-analyze" ${this.loading ? "disabled" : ""}>
           ${this.loading ? ICONS.loader : ICONS.sparkles}
           <span>${this.loading ? "Analyzing..." : this.analysis ? "Re-Analyze Ticket" : "Analyze Ticket & Check Shopify"}</span>
@@ -2099,6 +2130,26 @@ class SidebarController {
           else this.openStockIndexes.delete(idx);
         });
       });
+    document.getElementById("agent-instruction")?.addEventListener("input", (e) => {
+      const value = (e.target as HTMLTextAreaElement).value;
+      const hadText = Boolean(this.customInstruction.trim());
+      const hasText = Boolean(value.trim());
+      this.customInstruction = value;
+      void this.persistTabStates();
+      if (hadText !== hasText) {
+        this.render();
+        const el = document.getElementById("agent-instruction") as HTMLTextAreaElement | null;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(value.length, value.length);
+        }
+      }
+    });
+    document.getElementById("btn-clear-instruction")?.addEventListener("click", () => {
+      this.customInstruction = "";
+      void this.persistTabStates();
+      this.render();
+    });
     document.getElementById("btn-analyze")?.addEventListener("click", () => void this.handleAnalyze());
     document.getElementById("btn-copy-draft")?.addEventListener("click", () => void this.handleCopyDraft());
     document.getElementById("btn-insert")?.addEventListener("click", () => void this.handleInsertDraft());

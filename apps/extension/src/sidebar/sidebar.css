@@ -2603,6 +2603,53 @@ label.field-label {
 }
 
 /* ==========================================================================
+   Agent Instruction Box (Active Ticket Command Card)
+   ========================================================================== */
+.instruction-box {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.instruction-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.instruction-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.instruction-clear-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0 2px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.instruction-clear-btn:hover {
+  color: var(--primary);
+}
+
+textarea.instruction-input {
+  min-height: 50px;
+  max-height: 120px;
+  padding: 7px 9px;
+  font-size: 12px;
+  line-height: 1.4;
+  resize: vertical;
+}
+
+/* ==========================================================================
    Animations
    ========================================================================== */
 @keyframes spin {
