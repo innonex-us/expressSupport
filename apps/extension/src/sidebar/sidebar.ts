@@ -168,6 +168,7 @@ class SidebarController {
   private copiedWarehouseLabel: string | null = null;
   private whCopyResetTimer: number | null = null;
   private extensionLogs: ExtensionLogEntry[] = [];
+  private refreshTicketTimer: number | null = null;
 
   private applyTheme() {
     document.documentElement.dataset.theme = this.theme;
@@ -249,10 +250,10 @@ class SidebarController {
       // session storage unavailable
     }
 
-    chrome.tabs.onActivated.addListener(() => void this.refreshActiveTicket());
+    chrome.tabs.onActivated.addListener(() => this.scheduleRefreshActiveTicket());
     chrome.tabs.onUpdated.addListener((_id, changeInfo) => {
       if (changeInfo.url || changeInfo.status === "complete") {
-        void this.refreshActiveTicket();
+        this.scheduleRefreshActiveTicket();
       }
     });
     chrome.tabs.onRemoved.addListener((tabId) => {
@@ -261,7 +262,7 @@ class SidebarController {
     });
     chrome.runtime.onMessage.addListener((msg) => {
       if (msg?.type === "TICKET_URL_CHANGED") {
-        void this.refreshActiveTicket();
+        this.scheduleRefreshActiveTicket();
       }
     });
 
@@ -309,9 +310,10 @@ class SidebarController {
 
   private async refreshExtensionLogs() {
     try {
-      this.extensionLogs = await sendBg<ExtensionLogEntry[]>({ type: "GET_EXTENSION_LOGS" });
+      const logs = await sendBg<ExtensionLogEntry[]>({ type: "GET_EXTENSION_LOGS" });
+      this.extensionLogs = Array.isArray(logs) ? logs : [];
     } catch {
-      // ignore if logs unavailable
+      this.extensionLogs = Array.isArray(this.extensionLogs) ? this.extensionLogs : [];
     }
   }
 
@@ -336,6 +338,16 @@ class SidebarController {
     this.extensionLogs = [];
     this.banner = { kind: "success", text: "Cleared extension logs." };
     this.render();
+  }
+
+  private scheduleRefreshActiveTicket() {
+    if (this.refreshTicketTimer !== null) {
+      window.clearTimeout(this.refreshTicketTimer);
+    }
+    this.refreshTicketTimer = window.setTimeout(() => {
+      this.refreshTicketTimer = null;
+      void this.refreshActiveTicket();
+    }, 180);
   }
 
   private async refreshActiveTicket() {
@@ -368,7 +380,7 @@ class SidebarController {
         this.activeTicketId = savedForTab.ticketId;
         this.activeTicket = data.ticket ?? savedForTab.ticket;
         this.analysis = savedForTab.analysis;
-        this.liveSteps = savedForTab.liveSteps;
+        this.liveSteps = Array.isArray(savedForTab.liveSteps) ? savedForTab.liveSteps : [];
         this.liveProgressCollapsed = savedForTab.liveProgressCollapsed;
         this.deliveryCollapsed = savedForTab.deliveryCollapsed ?? true;
         this.customInstruction = savedForTab.customInstruction ?? "";
@@ -452,7 +464,7 @@ class SidebarController {
       const data = await sendBg<{
         ticketId: string | null;
         ticket: ZendeskTicketPayload | null;
-      }>({ type: "GET_ACTIVE_TICKET" });
+      }>({ type: "GET_ACTIVE_TICKET", includeHistory: true });
 
       if (!data.ticket) {
         this.setLiveStep("read_zendesk", {
@@ -1315,7 +1327,8 @@ class SidebarController {
   }
 
   private renderLiveSteps(): string {
-    if (this.liveSteps.length === 0) return "";
+    const steps = Array.isArray(this.liveSteps) ? this.liveSteps : [];
+    if (steps.length === 0) return "";
     const rows = this.liveSteps
       .map((s) => {
         const icon =
@@ -1983,7 +1996,7 @@ class SidebarController {
       <section class="card card-inspector">
         <div class="card-header">
           <span class="section-label">${ICONS.terminal}<span>Extension Logs</span></span>
-          <span class="pill ${this.extensionLogs.some((l) => l.level === "error") ? "priority-high" : "pill-muted"} mono">${this.extensionLogs.length}</span>
+          <span class="pill ${(Array.isArray(this.extensionLogs) ? this.extensionLogs : []).some((l) => l.level === "error") ? "priority-high" : "pill-muted"} mono">${(Array.isArray(this.extensionLogs) ? this.extensionLogs : []).length}</span>
         </div>
         <div class="log-actions-row">
           <button type="button" class="copy-btn" id="btn-refresh-logs">${ICONS.refresh}<span>Refresh</span></button>

@@ -1149,6 +1149,9 @@ async function imageSrcToDataUrl(src: string): Promise<string | null> {
   if (src.startsWith("data:image/")) {
     return src.length <= 800_000 ? src : null;
   }
+  if (!isAllowedExtensionImageHost(src)) {
+    return null;
+  }
   try {
     const res = await fetch(src, {
       credentials: shouldIncludeCredentials(src) ? "include" : "omit",
@@ -1160,9 +1163,6 @@ async function imageSrcToDataUrl(src: string): Promise<string | null> {
     }
   } catch {
     // CORS or cross-origin redirect; fall back to extension service worker ONLY for permitted hosts
-  }
-  if (!isAllowedExtensionImageHost(src)) {
-    return null;
   }
   return fetchViaBackground(src);
 }
@@ -1338,9 +1338,32 @@ export function extractZendeskTicketSync(): ZendeskTicketPayload | null {
   };
 }
 
-export async function extractZendeskTicket(): Promise<ZendeskTicketPayload | null> {
+export async function extractZendeskTicket(options?: {
+  includeHistory?: boolean;
+}): Promise<ZendeskTicketPayload | null> {
   const base = extractZendeskTicketSync();
   if (!base) return null;
+
+  // Lightweight mode for tab switches & URL previews: use already-captured Network cache only (0 extra API calls)
+  if (!options?.includeHistory) {
+    window.dispatchEvent(new CustomEvent(NET_EVENT_SYNC_REQ));
+    const cachedTicket = netCache.ticketsById.get(base.ticketId)?.ticket;
+    const requester =
+      cachedTicket?.requester_id !== undefined
+        ? netCache.usersById.get(cachedTicket.requester_id)
+        : undefined;
+    const viaFrom = cachedTicket?.via?.source?.from;
+    const candidateEmails = [requester?.email, viaFrom?.address, base.customerEmail].filter(
+      (e): e is string => Boolean(e),
+    );
+    return {
+      ...base,
+      subject: cachedTicket?.subject || cachedTicket?.raw_subject || base.subject,
+      customerEmail: candidateEmails.find(isLikelyCustomerEmail) || candidateEmails[0],
+      customerName: requester?.name || viaFrom?.name || base.customerName,
+    };
+  }
+
   const root = getActiveWorkspaceRoot(base.ticketId);
 
   const [domImages, apiData] = await Promise.all([

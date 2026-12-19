@@ -593,7 +593,7 @@ type RuntimeMessage =
   | { type: "SYNC_DAILY_RECORD" }
   | { type: "GET_TODAY_METRICS" }
   | { type: "HEALTH_CHECK" }
-  | { type: "GET_ACTIVE_TICKET" }
+  | { type: "GET_ACTIVE_TICKET"; includeHistory?: boolean }
   | { type: "INSERT_DRAFT_ACTIVE_TAB"; replyText: string; ccEmail?: string }
   | { type: "CAPTURE_ZENDESK_DOM" }
   | { type: "FETCH_IMAGE_DATA_URL"; url: string }
@@ -626,7 +626,10 @@ chrome.runtime.onMessage.addListener(
         case "HEALTH_CHECK":
           return callBackend("/health", "GET");
         case "GET_ACTIVE_TICKET":
-          return sendToActiveTab({ type: "EXTRACT_TICKET" });
+          return sendToActiveTab({
+            type: "EXTRACT_TICKET",
+            includeHistory: Boolean(message.includeHistory),
+          });
         case "INSERT_DRAFT_ACTIVE_TAB":
           return insertDraftInMainWorld(
             message.replyText,
