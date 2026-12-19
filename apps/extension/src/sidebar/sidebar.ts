@@ -26,6 +26,15 @@ interface BannerState {
   actionUrl?: string;
 }
 
+interface ExtensionLogEntry {
+  id: string;
+  timestamp: string;
+  level: "error" | "warn" | "info";
+  source: "serviceWorker" | "content" | "sidebar";
+  message: string;
+  detail?: string;
+}
+
 interface TabSessionState {
   tabId: number;
   url: string | null;
@@ -158,6 +167,7 @@ class SidebarController {
   private copyResetTimer: number | null = null;
   private copiedWarehouseLabel: string | null = null;
   private whCopyResetTimer: number | null = null;
+  private extensionLogs: ExtensionLogEntry[] = [];
 
   private applyTheme() {
     document.documentElement.dataset.theme = this.theme;
@@ -178,6 +188,24 @@ class SidebarController {
   }
 
   async init() {
+    window.addEventListener("error", (event) => {
+      void sendBg({
+        type: "LOG_EXTENSION_EVENT",
+        level: "error",
+        source: "sidebar",
+        message: event.message || "Uncaught sidebar error",
+        detail: event.filename ? `${event.filename}:${event.lineno}` : undefined,
+      }).catch(() => undefined);
+    });
+    window.addEventListener("unhandledrejection", (event) => {
+      const reason = event.reason;
+      void sendBg({
+        type: "LOG_EXTENSION_EVENT",
+        level: "error",
+        source: "sidebar",
+        message: reason instanceof Error ? reason.message : String(reason || "Unhandled sidebar rejection"),
+      }).catch(() => undefined);
+    });
     const stored = await chrome.storage.sync.get({
       backendUrl: DEFAULT_BACKEND_URL,
       apiSecret: "",
@@ -275,6 +303,38 @@ class SidebarController {
       this.health = null;
       this.healthError = err instanceof Error ? err.message : String(err);
     }
+    await this.refreshExtensionLogs();
+    this.render();
+  }
+
+  private async refreshExtensionLogs() {
+    try {
+      this.extensionLogs = await sendBg<ExtensionLogEntry[]>({ type: "GET_EXTENSION_LOGS" });
+    } catch {
+      // ignore if logs unavailable
+    }
+  }
+
+  private async handleCopyLogs() {
+    await this.refreshExtensionLogs();
+    const text =
+      this.extensionLogs.length > 0
+        ? this.extensionLogs
+            .map(
+              (l) =>
+                `[${l.timestamp}] [${l.level.toUpperCase()}] [${l.source}] ${l.message}${l.detail ? ` — ${l.detail}` : ""}`,
+            )
+            .join("\n")
+        : "No extension errors logged.";
+    await navigator.clipboard.writeText(text).catch(() => undefined);
+    this.banner = { kind: "success", text: `Copied ${this.extensionLogs.length} log entry(ies).` };
+    this.render();
+  }
+
+  private async handleClearLogs() {
+    await sendBg({ type: "CLEAR_EXTENSION_LOGS" }).catch(() => undefined);
+    this.extensionLogs = [];
+    this.banner = { kind: "success", text: "Cleared extension logs." };
     this.render();
   }
 
@@ -1919,6 +1979,40 @@ class SidebarController {
           </button>
         </div>
       </section>
+
+      <section class="card card-inspector">
+        <div class="card-header">
+          <span class="section-label">${ICONS.terminal}<span>Extension Logs</span></span>
+          <span class="pill ${this.extensionLogs.some((l) => l.level === "error") ? "priority-high" : "pill-muted"} mono">${this.extensionLogs.length}</span>
+        </div>
+        <div class="log-actions-row">
+          <button type="button" class="copy-btn" id="btn-refresh-logs">${ICONS.refresh}<span>Refresh</span></button>
+          <button type="button" class="copy-btn" id="btn-copy-logs">${ICONS.copy}<span>Copy</span></button>
+          <button type="button" class="copy-btn" id="btn-clear-logs">${ICONS.close}<span>Clear</span></button>
+        </div>
+        ${
+          this.extensionLogs.length > 0
+            ? `<div class="ext-logs-list">
+                ${this.extensionLogs
+                  .slice(0, 30)
+                  .map(
+                    (l) => `
+                  <div class="ext-log-row level-${escapeHtml(l.level)}">
+                    <div class="ext-log-meta">
+                      <span class="ext-log-level mono">${escapeHtml(l.level.toUpperCase())}</span>
+                      <span class="ext-log-src mono">${escapeHtml(l.source)}</span>
+                      <span class="ext-log-time mono">${escapeHtml(l.timestamp.replace("T", " ").slice(0, 19))}</span>
+                    </div>
+                    <div class="ext-log-msg">${escapeHtml(l.message)}</div>
+                    ${l.detail ? `<div class="ext-log-detail mono">${escapeHtml(l.detail)}</div>` : ""}
+                  </div>
+                `,
+                  )
+                  .join("")}
+              </div>`
+            : `<div class="ticket-empty">No extension errors recorded.</div>`
+        }
+      </section>
     `;
   }
 
@@ -2176,6 +2270,11 @@ class SidebarController {
     document.getElementById("btn-clear-cache")?.addEventListener("click", () => void this.handleClearCache());
     document.getElementById("btn-settings-axiom")?.addEventListener("click", () => void this.handleOpenAxiomErp());
     document.getElementById("btn-capture-dom")?.addEventListener("click", () => void this.handleCaptureDom());
+    document.getElementById("btn-refresh-logs")?.addEventListener("click", () => {
+      void this.refreshExtensionLogs().then(() => this.render());
+    });
+    document.getElementById("btn-copy-logs")?.addEventListener("click", () => void this.handleCopyLogs());
+    document.getElementById("btn-clear-logs")?.addEventListener("click", () => void this.handleClearLogs());
     this.root
       .querySelectorAll<HTMLButtonElement>("[data-copy-emails]")
       .forEach((btn) => {

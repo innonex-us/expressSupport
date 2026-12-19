@@ -272,7 +272,7 @@ function formatReplyWithBestRegards(
 ): string {
   return formatEmailWithSignOff(
     rawReply,
-    `Best regards,\n${env.BRAND_NAME} Customer Support`,
+    `Best regards,\nRokon\nHawke & Co. Customer Support Team`,
     customerFirstName,
   );
 }
@@ -655,12 +655,13 @@ Decision rules:
    - SELF-CHECK BEFORE OUTPUTTING: Read your entire "suggestedReply" end-to-end. Does it make total sense? Does it actually answer what the customer asked and give them a clear alternative or next step?
    - NEVER write robotic AI templates or empty promises like "I've located your order", "which has now passed", "I can provide details on our refund policy", "next steps for your request", "Rest assured", "I understand your frustration", "I apologize for any inconvenience caused", "Please note that", "Thank you for your patience and understanding", "Kindly be advised", or "Feel free to reach out". Give the actual facts, options, address, or discount code directly.
    - PAST RETURN WINDOW RULE: If the order was delivered more than 15 days ago and the customer asks for a return/exchange, NEVER just say the window closed or leave them without an alternative. Explain kindly that our 15-day standard refund window has passed, then immediately offer Store Credit or an Exchange (with our 10% code ${env.EXCHANGE_PROMO_CODE}) as long as the item is unworn with original tags and packaging, and include the return warehouse address so they can take action right away.
-   - COMPLETE CLOSURE: Every "suggestedReply" MUST end with a clear closing sentence telling the customer what happens next or what to reply with (e.g., "Just let me know which option works best for you, and if you ship it back please send over the tracking number."), followed by a blank line and:
+   - COMPLETE CLOSURE: Every "suggestedReply" MUST end with a clear closing sentence telling the customer what happens next or what to reply with (e.g., "Just let me know which option works best for you, and once you ship it back please send over the tracking number."), followed by a blank line and:
 Best regards,
-${env.BRAND_NAME} Customer Support
+Rokon
+Hawke & Co. Customer Support Team
    - ACCURACY FIRST: State ONLY verified facts directly from the ticket or Shopify order (order #, tracking #, carrier status, stock, refund status). Never guess or invent details.
    - PHOTO RULE (STRICT): NEVER ask for photos unless the product is damaged/defective or the wrong item/wrong color.
-   - Keep "suggestedReply" concise and natural (3–5 short sentences, ~55–110 words) and "draftEmail.body" short and direct (2–4 sentences, ~40–85 words). Never ramble, never use bullet-point form walls, and never repeat the customer's full story.
+   - Keep "suggestedReply" concise and natural (3–5 short sentences, ~55–120 words, or slightly longer only when sharing the full return address and return instructions cleanly) and "draftEmail.body" short and direct (2–4 sentences, ~40–85 words). Never ramble and never repeat the customer's full story.
    - OUT-OF-STOCK RULE (MANDATORY): Check each ordered line item's "stock.available" at "${env.SHOPIFY_STOCK_LOCATION}". Whenever an ordered item shows 0 in stock (available === 0), you MUST explicitly mention that the item/SKU is currently out of stock (0 available at ${env.SHOPIFY_STOCK_LOCATION}) in "draftEmail.body", "summary", and "todos" — and never promise an immediate reshipment of an out-of-stock item.
 6. ACTIONABLE TODO LIST ("todos"):
    - Create a targeted todo list (1–4 short, imperative action items) based on your triage verdict, Shopify order, ${env.SHOPIFY_STOCK_LOCATION} stock, and delivery status:

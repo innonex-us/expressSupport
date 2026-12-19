@@ -574,8 +574,13 @@
   }
 
   const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|heic|avif)(\?|$)/i;
+  const IGNORED_IMAGE_RE =
+    /avatar|gravatar|emoji|twemoji|zdstatic\.com\/.*\/icons?|shopifycloud\/shopify\/assets\/themes_support\/|soundestlink\.com|\/image\/newsletter\/|omnisend|klaviyo|mailchimp|list-manage\.com|sendgrid\.net|hubspot|mailgun|mandrillapp|constantcontact|doubleclick\.net|google-analytics|facebook\.com\/tr|spacer|pixel|beacon/i;
 
   function isImageAsset(contentType?: string, fileName?: string, url?: string): boolean {
+    if (typeof url === "string" && IGNORED_IMAGE_RE.test(url)) {
+      return false;
+    }
     if (typeof contentType === "string" && contentType.toLowerCase().startsWith("image/")) {
       return true;
     }
@@ -595,7 +600,14 @@
     const imgs: Array<{ fileName?: string; contentType: string; url: string }> = [];
     for (const img of Array.from(div.querySelectorAll("img"))) {
       const src = img.getAttribute("src");
-      if (!src || src.startsWith("data:image/gif;base64,R0lGOD") || src.startsWith("data:image/svg")) continue;
+      if (
+        !src ||
+        src.startsWith("data:image/gif;base64,R0lGOD") ||
+        src.startsWith("data:image/svg") ||
+        IGNORED_IMAGE_RE.test(src)
+      ) {
+        continue;
+      }
       imgs.push({
         fileName: img.getAttribute("alt") || undefined,
         contentType: "image/*",

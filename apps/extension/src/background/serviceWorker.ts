@@ -1,4 +1,89 @@
 const DEFAULT_BACKEND_URL = "https://express-supports-api.blockforgetech-c34.workers.dev";
+const EXT_LOGS_STORAGE_KEY = "es_extension_logs_v1";
+const MAX_EXTENSION_LOGS = 100;
+
+export interface ExtensionLogEntry {
+  id: string;
+  timestamp: string;
+  level: "error" | "warn" | "info";
+  source: "serviceWorker" | "content" | "sidebar";
+  message: string;
+  detail?: string;
+}
+
+async function appendExtensionLog(entry: Omit<ExtensionLogEntry, "id" | "timestamp">): Promise<void> {
+  try {
+    const data = await chrome.storage.local.get(EXT_LOGS_STORAGE_KEY);
+    const existing = Array.isArray(data?.[EXT_LOGS_STORAGE_KEY])
+      ? (data[EXT_LOGS_STORAGE_KEY] as ExtensionLogEntry[])
+      : [];
+    const next: ExtensionLogEntry = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: new Date().toISOString(),
+      level: entry.level,
+      source: entry.source,
+      message: String(entry.message || "Unknown error").slice(0, 500),
+      ...(entry.detail ? { detail: String(entry.detail).slice(0, 800) } : {}),
+    };
+    const updated = [next, ...existing].slice(0, MAX_EXTENSION_LOGS);
+    await chrome.storage.local.set({ [EXT_LOGS_STORAGE_KEY]: updated });
+  } catch {
+    // ignore storage errors while logging
+  }
+}
+
+async function getExtensionLogs(): Promise<ExtensionLogEntry[]> {
+  try {
+    const data = await chrome.storage.local.get(EXT_LOGS_STORAGE_KEY);
+    return Array.isArray(data?.[EXT_LOGS_STORAGE_KEY])
+      ? (data[EXT_LOGS_STORAGE_KEY] as ExtensionLogEntry[])
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+async function clearExtensionLogs(): Promise<void> {
+  try {
+    await chrome.storage.local.remove(EXT_LOGS_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+self.addEventListener("error", (event) => {
+  void appendExtensionLog({
+    level: "error",
+    source: "serviceWorker",
+    message: event.message || "Uncaught service worker error",
+    detail: event.filename ? `${event.filename}:${event.lineno}:${event.colno}` : undefined,
+  });
+});
+
+self.addEventListener("unhandledrejection", (event) => {
+  const reason = event.reason;
+  void appendExtensionLog({
+    level: "error",
+    source: "serviceWorker",
+    message: reason instanceof Error ? reason.message : String(reason || "Unhandled promise rejection"),
+    detail: reason instanceof Error ? reason.stack : undefined,
+  });
+});
+
+function isAllowedImageHost(rawUrl: string): boolean {
+  try {
+    const { hostname } = new URL(rawUrl);
+    return (
+      hostname.endsWith(".zendesk.com") ||
+      hostname.endsWith(".zdusercontent.com") ||
+      hostname.endsWith(".zendesk-attachments.com") ||
+      hostname.endsWith(".amazonaws.com") ||
+      hostname === "cdn.shopify.com"
+    );
+  } catch {
+    return false;
+  }
+}
 
 interface ExtensionSettings {
   backendUrl: string;
@@ -513,6 +598,9 @@ type RuntimeMessage =
   | { type: "CAPTURE_ZENDESK_DOM" }
   | { type: "FETCH_IMAGE_DATA_URL"; url: string }
   | { type: "OPEN_SIDE_PANEL" }
+  | { type: "LOG_EXTENSION_EVENT"; level?: "error" | "warn" | "info"; source?: "serviceWorker" | "content" | "sidebar"; message: string; detail?: string }
+  | { type: "GET_EXTENSION_LOGS" }
+  | { type: "CLEAR_EXTENSION_LOGS" }
   | { type: "TICKET_URL_CHANGED"; ticketId: string | null };
 
 chrome.runtime.onMessage.addListener(
@@ -551,6 +639,9 @@ chrome.runtime.onMessage.addListener(
           return callBackend("/api/debug/zendesk-dom", "POST", snapshot);
         }
         case "FETCH_IMAGE_DATA_URL": {
+          if (!isAllowedImageHost(message.url)) {
+            return { dataUrl: null, skipped: true };
+          }
           const includeCreds = (() => {
             try {
               const { hostname } = new URL(message.url);
@@ -563,22 +654,51 @@ chrome.runtime.onMessage.addListener(
               return false;
             }
           })();
-          const res = await fetch(message.url, {
-            credentials: includeCreds ? "include" : "omit",
-          });
-          if (!res.ok) {
-            throw new Error(`HTTP ${res.status}`);
+          try {
+            const res = await fetch(message.url, {
+              credentials: includeCreds ? "include" : "omit",
+            });
+            if (!res.ok) {
+              void appendExtensionLog({
+                level: "warn",
+                source: "serviceWorker",
+                message: `Skipped image fetch (${res.status})`,
+                detail: message.url,
+              });
+              return { dataUrl: null, skipped: true };
+            }
+            const buf = await res.arrayBuffer();
+            const bytes = new Uint8Array(buf);
+            let binary = "";
+            const chunkSize = 0x8000;
+            for (let i = 0; i < bytes.length; i += chunkSize) {
+              binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+            }
+            const mime = res.headers.get("content-type") || "image/jpeg";
+            return { dataUrl: `data:${mime};base64,${btoa(binary)}` };
+          } catch (err) {
+            void appendExtensionLog({
+              level: "warn",
+              source: "serviceWorker",
+              message: `Image fetch failed: ${err instanceof Error ? err.message : String(err)}`,
+              detail: message.url,
+            });
+            return { dataUrl: null, skipped: true };
           }
-          const buf = await res.arrayBuffer();
-          const bytes = new Uint8Array(buf);
-          let binary = "";
-          const chunkSize = 0x8000;
-          for (let i = 0; i < bytes.length; i += chunkSize) {
-            binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-          }
-          const mime = res.headers.get("content-type") || "image/jpeg";
-          return { dataUrl: `data:${mime};base64,${btoa(binary)}` };
         }
+        case "LOG_EXTENSION_EVENT":
+          await appendExtensionLog({
+            level: message.level ?? "error",
+            source: message.source ?? "sidebar",
+            message: message.message,
+            detail: message.detail,
+          });
+          return { logged: true };
+        case "GET_EXTENSION_LOGS":
+          return getExtensionLogs();
+        case "CLEAR_EXTENSION_LOGS":
+          await clearExtensionLogs();
+          return { cleared: true };
         case "OPEN_SIDE_PANEL":
           if (sender.tab?.windowId !== undefined) {
             await chrome.sidePanel.open({ windowId: sender.tab.windowId });
@@ -589,12 +709,20 @@ chrome.runtime.onMessage.addListener(
 
     handle()
       .then((data) => sendResponse({ ok: true, data }))
-      .catch((err: unknown) =>
+      .catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (message.type !== "HEALTH_CHECK") {
+          void appendExtensionLog({
+            level: "error",
+            source: "serviceWorker",
+            message: `${message.type}: ${msg}`,
+          });
+        }
         sendResponse({
           ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        }),
-      );
+          error: msg,
+        });
+      });
 
     return true;
   },
@@ -638,9 +766,15 @@ chrome.runtime.onConnect.addListener((port) => {
 
       if (!res.ok || !res.body) {
         const text = await res.text().catch(() => "");
+        const errMsg = text || `HTTP ${res.status}`;
+        void appendExtensionLog({
+          level: "error",
+          source: "serviceWorker",
+          message: `analyze-stream failed: ${errMsg}`,
+        });
         safePost({
           type: "error",
-          error: text || `HTTP ${res.status}`,
+          error: errMsg,
         });
         return;
       }
@@ -674,9 +808,15 @@ chrome.runtime.onConnect.addListener((port) => {
         }
       }
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      void appendExtensionLog({
+        level: "error",
+        source: "serviceWorker",
+        message: `analyze-stream exception: ${errMsg}`,
+      });
       safePost({
         type: "error",
-        error: err instanceof Error ? err.message : String(err),
+        error: errMsg,
       });
     }
   });

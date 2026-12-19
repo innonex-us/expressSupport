@@ -45,7 +45,7 @@ export default defineConfig({
 			AGENT_NAME: bindings.text("Md. Rokon Uzzaman"),
 			AGENT_SIGN_OFF: bindings.text("Customer Support Team"),
 			EXCHANGE_PROMO_CODE: bindings.text("NATHAN10"),
-			RETURN_WAREHOUSE_ADDRESS: bindings.text("CAPITAL LOGISTICS & WAREHOUSING\n3751 Seville Ave\nVernon, CA 90058"),
+			RETURN_WAREHOUSE_ADDRESS: bindings.text("CAPITAL LOGISTICS & WAREHOUSING\nAttn: Hawke & Co.\n3751 Seville Ave\nVernon, CA 90058\nUnited States"),
 			GOOGLE_SHEETS_SPREADSHEET_ID: bindings.text("1a9-5g2-1o4PpANe3kI_0DWSOY85yxvE7Gvq9slC5ZLw"),
 			GOOGLE_SHEETS_TAB: bindings.text("Sheet1"),
 		},

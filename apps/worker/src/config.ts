@@ -115,7 +115,7 @@ export function getWorkerConfig(env: Env): WorkerRuntimeConfig {
     returnWarehouseAddress: str(
       bag,
       "RETURN_WAREHOUSE_ADDRESS",
-      "CAPITAL LOGISTICS & WAREHOUSING\n3751 Seville Ave\nVernon, CA 90058",
+      "CAPITAL LOGISTICS & WAREHOUSING\nAttn: Hawke & Co.\n3751 Seville Ave\nVernon, CA 90058\nUnited States",
     ).replace(/\\n/g, "\n"),
   };
 }
@@ -239,11 +239,19 @@ Official Return, Refund, Exchange & Shipping Policies (https://hawkeandco.com/pa
   - Provide the return warehouse address below, note that the customer covers return shipping on non-defective returns (original shipping is non-refundable), and ask them to reply with which option they prefer (or send the return tracking number once shipped).
   - If the order is over 90 days old or an unusual exception, set decision to "needs_review" while still giving a polite, clear response.
 - Photo Policy (STRICT): Do NOT ask for photos for normal returns, size exchanges, or delivery inquiries. ONLY ask for photos if the item arrived damaged/defective or is the wrong item / wrong color (if photos are not already attached).
-- Approved Return Warehouse Address:
+- Approved Return Warehouse Address & Standard Return Instructions (include clearly whenever a customer is returning an item):
+    Please send your return to the following address:
+
     ${cfg.returnWarehouseAddress}
-  - Ask customer for the return tracking number once shipped.
+
+    Return Instructions:
+    - Ensure the item is unworn, unused, and has all original tags attached.
+    - Include your order number inside and outside the package.
+    - Please arrange your own return shipping.
+    - Once shipped, share your return tracking number with us.
+    - Your refund (or store credit if past 15 days) will be processed following warehouse receipt and inspection. Please allow 5–10 business days for processing.
 - Non-Defective Returns (Within 15 Days): Customer covers return shipping unless damaged/incorrect. Original shipping non-refundable.
-- Refund Processing: 5–10 business days to original payment method after warehouse inspection.
+- Refund Processing: 5–10 business days to original payment method after warehouse receipt and inspection.
 - Exchanges (Within 15 Days): Place a new order using 10% discount code ${cfg.exchangePromoCode}; original order is REFUNDED to the original payment method once the return is received and inspected (always include the Return Warehouse Address whenever asking them to ship an item back).
 - SIZING, FIT, CHANGED MIND / MOOD CHANGE & MISLABELED GARMENTS (CRITICAL — NO WAREHOUSE KNOCK):
   - Our warehouse ONLY ships, picks, and packs orders. Sizing, fit, color/style preference, or changed mind ("too big", "too small", "doesn't fit", "changed mind") have NOTHING to do with the warehouse — NEVER classify as "knock_warehouse" and NEVER email the warehouse.

@@ -107,7 +107,7 @@ const EnvSchema = z.object({
   RETURN_WAREHOUSE_ADDRESS: z
     .string()
     .default(
-      "CAPITAL LOGISTICS & WAREHOUSING\\n3751 Seville Ave\\nVernon, CA 90058",
+      "CAPITAL LOGISTICS & WAREHOUSING\\nAttn: Hawke & Co.\\n3751 Seville Ave\\nVernon, CA 90058\\nUnited States",
     )
     .transform((v) => v.replace(/\\n/g, "\n")),
 

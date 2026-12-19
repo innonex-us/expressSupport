@@ -1051,9 +1051,24 @@ function isAttachmentThumbnailEl(el: Element): boolean {
 }
 
 function isIgnoredImageUrl(url: string): boolean {
-  return /avatar|gravatar|emoji|twemoji|zdstatic\.com\/.*\/icons?|shopifycloud\/shopify\/assets\/themes_support\//i.test(
+  return /avatar|gravatar|emoji|twemoji|zdstatic\.com\/.*\/icons?|shopifycloud\/shopify\/assets\/themes_support\/|soundestlink\.com|\/image\/newsletter\/|omnisend|klaviyo|mailchimp|list-manage\.com|sendgrid\.net|hubspot|mailgun|mandrillapp|constantcontact|doubleclick\.net|google-analytics|facebook\.com\/tr|spacer|pixel|beacon/i.test(
     url,
   );
+}
+
+function isAllowedExtensionImageHost(rawUrl: string): boolean {
+  try {
+    const { hostname } = new URL(rawUrl, window.location.href);
+    return (
+      hostname.endsWith(".zendesk.com") ||
+      hostname.endsWith(".zdusercontent.com") ||
+      hostname.endsWith(".zendesk-attachments.com") ||
+      hostname.endsWith(".amazonaws.com") ||
+      hostname === "cdn.shopify.com"
+    );
+  } catch {
+    return false;
+  }
 }
 
 function shouldIncludeCredentials(rawUrl: string): boolean {
@@ -1130,6 +1145,7 @@ async function fetchViaBackground(url: string): Promise<string | null> {
 }
 
 async function imageSrcToDataUrl(src: string): Promise<string | null> {
+  if (!src || isIgnoredImageUrl(src)) return null;
   if (src.startsWith("data:image/")) {
     return src.length <= 800_000 ? src : null;
   }
@@ -1143,7 +1159,10 @@ async function imageSrcToDataUrl(src: string): Promise<string | null> {
       if (scaled) return scaled;
     }
   } catch {
-    // CORS or cross-origin redirect; fall back to extension service worker fetch
+    // CORS or cross-origin redirect; fall back to extension service worker ONLY for permitted hosts
+  }
+  if (!isAllowedExtensionImageHost(src)) {
+    return null;
   }
   return fetchViaBackground(src);
 }

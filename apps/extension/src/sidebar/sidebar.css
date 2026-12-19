@@ -2650,6 +2650,89 @@ textarea.instruction-input {
 }
 
 /* ==========================================================================
+   Extension Error & Diagnostic Logs (Settings Tab)
+   ========================================================================== */
+.log-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ext-logs-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 240px;
+  overflow-y: auto;
+  border-radius: 7px;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border);
+}
+
+.ext-log-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+}
+
+.ext-log-row + .ext-log-row {
+  border-top: 1px solid var(--border);
+}
+
+.ext-log-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 10px;
+}
+
+.ext-log-level {
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.ext-log-row.level-error .ext-log-level {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+.ext-log-row.level-warn .ext-log-level {
+  background: var(--warn-soft);
+  color: var(--warn-text);
+}
+
+.ext-log-row.level-info .ext-log-level {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.ext-log-src {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.ext-log-time {
+  color: var(--muted);
+  margin-left: auto;
+}
+
+.ext-log-msg {
+  font-size: 11.5px;
+  color: var(--text);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.ext-log-detail {
+  font-size: 10.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* ==========================================================================
    Animations
    ========================================================================== */
 @keyframes spin {
